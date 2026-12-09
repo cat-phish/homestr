@@ -152,6 +152,10 @@ paths:
       description: |
         Admin operation (`Admin::addDevice`). Moves a discovered device into
         `devices` with a household, creating its subtype row.
+        To register a configured ESPHome speaker manually, send its name and IP
+        address or host with type `speaker` and metadata `{"driver":"esphome"}`.
+        HomeStr verifies the speaker and derives its ID from the hardware
+        address in the active household. The request ID is optional for ESPHome.
       operationId: registerDevice
       requestBody:
         required: true
@@ -178,7 +182,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: A device with that id is already registered
+          description: The device is already registered or the Echo could not be verified or saved
           content:
             application/json:
               schema:
@@ -189,9 +193,9 @@ paths:
       tags: [Devices]
       summary: Devices seen on the LAN but not yet registered
       description: |
-        Administrator operation. Queries each configured discovery source (today
-        the Hue bridge) and returns the candidates not yet registered. Empty when
-        no source is configured or reachable.
+        Administrator operation. Returns unregistered Hue bridges, Echo advertisements,
+        and lights from the environment-configured Hue bridge. An empty list means there
+        are no new candidates.
       operationId: discoverDevices
       responses:
         '200':
@@ -210,6 +214,32 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: LAN discovery data is unavailable or stale.
+
+  /devices/{deviceId}/pair:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      tags: [Devices]
+      summary: Authorize a discovered Hue bridge and import its lights
+      description: Administrator operation. Press the bridge link button before submitting.
+      operationId: pairHueBridge
+      responses:
+        '200':
+          description: Updated household with the bridge and its lights
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Discovery, bridge authorization, or registration failed.
+        '503':
+          description: LAN discovery data is unavailable or stale.
 
   /devices/{deviceId}:
     parameters:
@@ -310,6 +340,9 @@ paths:
                         `setColor` (params.color `#RRGGBB`)
           * speaker  -- `play` (params.track optional), `pause`,
                         `setVolume` (params.level 0-100), `connect`
+
+        ESPHome speakers use the configured demo clip for `play` and accept
+        `resume`, `stop`, `mute`, and `unmute` when the firmware supports them.
       operationId: sendDeviceCommand
       requestBody:
         required: true
@@ -345,8 +378,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: |
-            The device rejected the command: unreachable, not connected, or the
-            command is not supported by that device type.
+            The device is unreachable, rejected the command, or did not confirm
+            the requested state.
           content:
             application/json:
               schema:
@@ -643,6 +676,9 @@ components:
         - type: object
           required: [brightness, color]
           properties:
+            type:
+              type: string
+              enum: [light]
             brightness:
               type: integer
               minimum: 0
@@ -657,30 +693,59 @@ components:
         - type: object
           required: [connected, volume, playbackState]
           properties:
+            type:
+              type: string
+              enum: [speaker]
             connected:
               type: boolean
             volume:
               type: integer
               minimum: 0
               maximum: 100
+            muted:
+              type: boolean
+              description: Mute state, when reported by the speaker.
+            driver:
+              type: string
+              enum: [esphome]
+            supportsPause:
+              type: boolean
+            supportsResume:
+              type: boolean
+            supportsStop:
+              type: boolean
+            supportsMute:
+              type: boolean
             playbackState:
               type: string
               enum: [PLAYING, PAUSED, STOPPED]
             currentTrack:
               type: string
 
+    GenericDevice:
+      allOf:
+        - $ref: '#/components/schemas/DeviceBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum: [generic]
+            driver:
+              type: string
+              enum: [hue-bridge]
+
     Device:
       description: Discriminated on `type` (SmartDevice and its subclasses).
       oneOf:
         - $ref: '#/components/schemas/Light'
         - $ref: '#/components/schemas/SmartSpeaker'
-        - $ref: '#/components/schemas/DeviceBase'
+        - $ref: '#/components/schemas/GenericDevice'
       discriminator:
         propertyName: type
         mapping:
           light: '#/components/schemas/Light'
           speaker: '#/components/schemas/SmartSpeaker'
-          generic: '#/components/schemas/DeviceBase'
+          generic: '#/components/schemas/GenericDevice'
 
     DiscoveredDevice:
       type: object
@@ -703,16 +768,17 @@ components:
           additionalProperties: true
         metadata:
           type: object
-          description: Driver configuration to send back unchanged in `DeviceRegistration`.
+          description: Public discovery details. Bridge candidates have driver hue-bridge and use the pair route. Echo candidates expose canRegister when discovery can check the configured adapter.
           additionalProperties: true
 
     DeviceRegistration:
       type: object
-      required: [id, householdId, name, ipAddress, type]
+      required: [householdId, name, ipAddress, type]
       properties:
         id:
           type: string
           format: uuid
+          description: Required except for manual ESPHome speaker registration.
         householdId:
           type: string
           format: uuid
@@ -744,7 +810,7 @@ components:
         command:
           type: string
           enum:
-            [turnOn, turnOff, setBrightness, setColor, play, pause, setVolume, connect]
+            [turnOn, turnOff, setBrightness, setColor, play, pause, setVolume, connect, resume, stop, mute, unmute]
         params:
           type: object
           additionalProperties: true

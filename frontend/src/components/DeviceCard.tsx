@@ -1,26 +1,30 @@
 import { useState } from 'react';
 
+import { SpeakerControls } from '@/components/SpeakerControls';
 import { type Device, isLight, isSpeaker } from '@/types';
 
 interface DeviceCardProps {
   device: Device;
   /** True while the live connection is down, so the shown state may be out of date. */
   stale?: boolean;
+  pending?: boolean;
   /** Dispatches a command; the parent owns the optimistic/refresh behaviour. */
   onCommand: (deviceId: string, command: string, params?: Record<string, unknown>) => void;
   /** Admin only: omit to hide the Rename action. */
   onRename?: (deviceId: string, name: string) => void;
   /** Admin only: omit to hide the Remove action. Called after the user confirms. */
-  onRemove?: (deviceId: string) => void;
+  onRemove?: (deviceId: string, bridge?: boolean) => void;
 }
 
 export function DeviceCard({
   device,
   stale = false,
+  pending = false,
   onCommand,
   onRename,
   onRemove,
 }: DeviceCardProps) {
+  const bridge = device.type === 'generic' && device.driver === 'hue-bridge';
   const offline = device.status !== 'ONLINE';
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(device.name);
@@ -36,11 +40,15 @@ export function DeviceCard({
   };
 
   const confirmRemove = (): void => {
-    if (
-      onRemove &&
-      window.confirm(`Remove "${device.name}"? Routines that use it lose those actions.`)
-    ) {
-      onRemove(device.id);
+    const consequence = bridge
+      ? 'Its lights go offline until the bridge is added again. Routines keep their light references.'
+      : 'Routines that use it lose those actions.';
+    if (onRemove && window.confirm(`Remove "${device.name}"? ${consequence}`)) {
+      if (bridge) {
+        onRemove(device.id, true);
+      } else {
+        onRemove(device.id);
+      }
     }
   };
 
@@ -61,17 +69,19 @@ export function DeviceCard({
         <dt>Address</dt>
         <dd>{device.ipAddress}</dd>
         <dt>Type</dt>
-        <dd>{device.type}</dd>
+        <dd>{bridge ? 'Hue bridge' : device.type}</dd>
       </dl>
 
-      <div className="device-card__controls">
-        <button
-          type="button"
-          disabled={offline}
-          onClick={() => onCommand(device.id, device.powerOn ? 'turnOff' : 'turnOn')}
-        >
-          {device.powerOn ? 'Turn off' : 'Turn on'}
-        </button>
+      <div className="device-card__controls" aria-busy={pending || undefined}>
+        {!bridge && (!isSpeaker(device) || device.driver !== 'esphome') && (
+          <button
+            type="button"
+            disabled={offline}
+            onClick={() => onCommand(device.id, device.powerOn ? 'turnOff' : 'turnOn')}
+          >
+            {device.powerOn ? 'Turn off' : 'Turn on'}
+          </button>
+        )}
 
         {isLight(device) && (
           <>
@@ -100,30 +110,11 @@ export function DeviceCard({
         )}
 
         {isSpeaker(device) && (
-          <>
-            <button
-              type="button"
-              disabled={offline || !device.connected}
-              onClick={() =>
-                onCommand(device.id, device.playbackState === 'PLAYING' ? 'pause' : 'play')
-              }
-            >
-              {device.playbackState === 'PLAYING' ? 'Pause' : 'Play'}
-            </button>
-            <label htmlFor={`volume-${device.id}`}>Volume</label>
-            <input
-              id={`volume-${device.id}`}
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={device.volume}
-              disabled={offline || !device.connected}
-              onChange={(event) =>
-                onCommand(device.id, 'setVolume', { level: Number(event.target.value) })
-              }
-            />
-          </>
+          <SpeakerControls
+            speaker={device}
+            disabled={offline || stale || pending}
+            onCommand={onCommand}
+          />
         )}
       </div>
 

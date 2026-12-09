@@ -41,6 +41,12 @@ export interface Light extends DeviceBase {
 
 export interface SmartSpeaker extends DeviceBase {
   type: 'speaker';
+  driver?: 'esphome';
+  muted?: boolean;
+  supportsPause?: boolean;
+  supportsResume?: boolean;
+  supportsStop?: boolean;
+  supportsMute?: boolean;
   connected: boolean;
   volume: number;
   playbackState: PlaybackState;
@@ -49,6 +55,7 @@ export interface SmartSpeaker extends DeviceBase {
 
 export interface GenericDevice extends DeviceBase {
   type: 'generic';
+  driver?: 'hue-bridge';
 }
 
 /** Discriminated on `type`, matching SmartDevice::type() in the backend. */

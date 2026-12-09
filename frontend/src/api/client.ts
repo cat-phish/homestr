@@ -109,7 +109,17 @@ export const api = {
     return discovered;
   },
 
-  registerDevice: (device: DeviceRegistration): Promise<{ registered: string }> =>
+  pairHueBridge: (deviceId: string): Promise<Dashboard> =>
+    request<Dashboard>(`/devices/${encodeURIComponent(deviceId)}/pair`, { method: 'POST' }),
+
+  registerDevice: (
+    device:
+      | DeviceRegistration
+      | (Omit<DeviceRegistration, 'id'> & {
+          type: 'speaker';
+          metadata: { driver: 'esphome' };
+        }),
+  ): Promise<{ registered: string }> =>
     request<{ registered: string }>('/devices', {
       method: 'POST',
       body: JSON.stringify(device),

@@ -74,6 +74,21 @@ TEST_F(AuthMiddlewareTest, ResolvesTheUserAndEnforcesAdminOperations) {
   }
 }
 
+TEST_F(AuthMiddlewareTest, DiscoveryAndPairingRequireAdmin) {
+  for (const auto& [path, method] :
+       {std::pair{"/api/v1/devices/discover", crow::HTTPMethod::GET},
+        std::pair{"/api/v1/devices/bridge-id/pair", crow::HTTPMethod::POST}}) {
+    crow::request request;
+    request.url = path;
+    request.method = method;
+    request.add_header("Authorization", "Bearer " + token_);
+    crow::response response;
+    AuthMiddleware::context context;
+    middleware_.before_handle(request, response, context);
+    EXPECT_EQ(response.code, 403);
+  }
+}
+
 TEST_F(AuthMiddlewareTest, AcceptsBrowserWebsocketCredentialsOnlyOnWebsocketRoute) {
   crow::request request;
   request.url = "/api/v1/ws";

@@ -1,0 +1,30 @@
+# Add to docker-compose.yml on the desktop with the configured Echo Dot 2.
+services:
+  backend:
+    environment:
+      HOMESTR_ECHO_HOST: ${HOMESTR_ECHO_HOST:?Set the Echo Dot IP or host}
+      HOMESTR_ECHO_PORT: ${HOMESTR_ECHO_PORT:-26053}
+    networks:
+      - homestr
+      - echo
+
+  echo-adapter:
+    build: ./echo-adapter
+    restart: unless-stopped
+    environment:
+      HOMESTR_ECHO_HOST: ${HOMESTR_ECHO_HOST:?Set the Echo Dot IP or host}
+      HOMESTR_ECHO_PORT: ${HOMESTR_ECHO_PORT:-26053}
+      HOMESTR_ECHO_CLIP_URL: ${HOMESTR_ECHO_CLIP_URL:?Set the LAN URL for the WAV clip}
+    secrets:
+      - echo_api_key
+    networks:
+      - echo
+
+secrets:
+  echo_api_key:
+    file: ${HOMESTR_ECHO_KEY_FILE:?Set the path to the existing key file outside the repository}
+
+networks:
+  echo:
+    # The backend is the only other member. The adapter needs egress to the Dot.
+    driver: bridge

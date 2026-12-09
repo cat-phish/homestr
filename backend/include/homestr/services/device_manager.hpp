@@ -41,6 +41,9 @@ class DeviceManager {
   // Registers a discovered device into a household and persists it. Fails if
   // the id is already registered.
   bool registerDevice(const DeviceRecord& record);
+  CommandResult registerEcho(DeviceRecord& record);
+  CommandResult pairHueBridge(const std::string& bridgeId);
+  void refreshSpeakers();
 
   bool unregisterDevice(const std::string& deviceId);
 
@@ -49,8 +52,8 @@ class DeviceManager {
   RenameResult renameDevice(const std::string& deviceId, std::string_view name,
                             const std::string& actorId);
 
-  // Borrowed pointer, nullptr when unknown. Valid until the device is
-  // unregistered.
+  // Borrowed pointer, nullptr when unknown. Use state() for a snapshot that
+  // stays valid across reload, removal, or bridge pairing.
   SmartDevice* findById(const std::string& deviceId);
 
   // Rehydrates the in-memory devices for one household from the database.
@@ -87,10 +90,13 @@ class DeviceManager {
 
   // Stores the record's metadata and its driver, if any. Caller holds mutex_.
   void bind(const DeviceRecord& record);
+  nlohmann::json publicState(const SmartDevice& device) const;
+  bool registerDevice(const DeviceRecord& record, const std::optional<SpeakerReport>& report);
 
   struct Binding {
     nlohmann::json metadata = nlohmann::json::object();
-    std::unique_ptr<DeviceDriver> driver;  // null: simulated
+    std::shared_ptr<DeviceDriver> driver;  // null: simulated
+    std::size_t commandRevision = 0;
   };
 
   Database& database_;

@@ -44,6 +44,9 @@ class HomeStr {
 
   Database& database() noexcept { return *database_; }
 
+  CommandResult registerEcho(DeviceRecord& record);
+  CommandResult pairHueBridge(const std::string& bridgeId);
+
   std::vector<AutomationRule> rules() const;
 
   // Persist before publishing changes; distinguish conflicts from storage failures.

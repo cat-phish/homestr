@@ -134,18 +134,38 @@ void ApiController::registerRoutes(App& app) {
 
   CROW_ROUTE(app, "/api/v1/devices/discover")
   ([this] {
-    nlohmann::json discovered = nlohmann::json::array();
-    for (const DeviceRecord& record : hub_.devices().discover()) {
-      discovered.push_back({{"id", record.id},
-                            {"name", record.name},
-                            {"ipAddress", record.ipAddress},
-                            {"type", record.deviceType},
-                            {"status", record.status},
-                            {"attributes", record.attributes},
-                            {"metadata", record.metadata}});
+    try {
+      nlohmann::json discovered = nlohmann::json::array();
+      for (const DeviceRecord& record : hub_.devices().discover()) {
+        auto metadata = record.metadata;
+        metadata.erase("username");
+        metadata.erase("url");
+        discovered.push_back({{"id", record.id},
+                              {"name", record.name},
+                              {"ipAddress", record.ipAddress},
+                              {"type", record.deviceType},
+                              {"status", record.status},
+                              {"attributes", record.attributes},
+                              {"metadata", std::move(metadata)}});
+      }
+      return jsonResponse(200, {{"discovered", std::move(discovered)}});
+    } catch (const DiscoveryError& error) {
+      return errorResponse(503, error.what());
     }
-    return jsonResponse(200, {{"discovered", std::move(discovered)}});
   });
+
+  CROW_ROUTE(app, "/api/v1/devices/<string>/pair")
+      .methods(crow::HTTPMethod::POST)([this](const std::string& bridgeId) {
+        try {
+          const auto result = hub_.pairHueBridge(bridgeId);
+          if (!result.ok) {
+            return errorResponse(409, result.error);
+          }
+          return jsonResponse(200, hub_.dashboard());
+        } catch (const DiscoveryError& error) {
+          return errorResponse(503, error.what());
+        }
+      });
 
   // Device registration (admin operation in the UML model).
   CROW_ROUTE(app, "/api/v1/devices")
@@ -168,6 +188,20 @@ void ApiController::registerRoutes(App& app) {
           return errorResponse(400, "metadata must be an object");
         }
 
+        if (record.deviceType == "speaker" && record.metadata.contains("driver") &&
+            record.metadata.at("driver") == "esphome") {
+          if (record.name.empty() || record.name.size() > MAX_DEVICE_NAME_LENGTH ||
+              record.ipAddress.empty() || record.ipAddress.size() > 45) {
+            return errorResponse(400,
+                                 "a speaker name (1-100 characters) and an IP address or host "
+                                 "(1-45 characters) are required");
+          }
+          const auto result = hub_.registerEcho(record);
+          if (!result.ok) {
+            return errorResponse(409, result.error);
+          }
+          return jsonResponse(201, {{"registered", record.id}});
+        }
         if (record.id.empty() || record.name.empty() || record.ipAddress.empty()) {
           return errorResponse(400, "id, name and ipAddress are required");
         }

@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "homestr/models/light.hpp"
+#include "homestr/services/command_result.hpp"
 #include "homestr/services/database.hpp"
 #include "homestr/services/device_driver.hpp"
 
@@ -59,8 +60,13 @@ std::string hueDeviceId(std::string_view uniqueId);
 // a brightness (on/off plugs) are skipped.
 std::vector<DeviceRecord> hueCandidates(const HueConfig& config, const nlohmann::json& lights);
 
-// Queries the bridge. Logs and returns nothing on any failure.
+// Queries the configured bridge and returns an empty list on failure.
 std::vector<DeviceRecord> discoverHueLights(const HueConfig& config);
+
+// Reads the public identity and requests a local API key after the link button is pressed.
+std::optional<std::string> hueBridgeIdentity(const HueConfig& config);
+CommandResult authorizeHueBridge(HueConfig& config, const std::string& expectedIdentity);
+std::optional<std::vector<DeviceRecord>> readHueLights(const HueConfig& config);
 
 class HueDriver : public DeviceDriver {
  public:

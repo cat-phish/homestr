@@ -78,6 +78,28 @@ body {
   gap: 0.5rem;
 }
 
+.dashboard__navigation,
+.speaker-controls__actions,
+.speaker-registration {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.dashboard__navigation a[aria-current='page'] {
+  font-weight: bold;
+}
+
+.speaker-controls__actions input[type='number'] {
+  width: 5rem;
+}
+
+.speaker-registration label {
+  display: grid;
+  gap: 0.25rem;
+}
+
 .dashboard__rules {
   padding: 0;
   list-style: none;

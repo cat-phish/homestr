@@ -52,6 +52,7 @@ describe('DeviceDiscovery', () => {
         householdId="home-1"
         registeredDeviceIds={new Set()}
         onDeviceRegistered={() => {}}
+        onBridgePaired={() => {}}
         onClose={() => {}}
       />,
     );
@@ -70,6 +71,7 @@ describe('DeviceDiscovery', () => {
         householdId="home-1"
         registeredDeviceIds={registered}
         onDeviceRegistered={() => {}}
+        onBridgePaired={() => {}}
         onClose={() => {}}
       />,
     );
@@ -93,6 +95,7 @@ describe('DeviceDiscovery', () => {
         householdId="home-1"
         registeredDeviceIds={new Set()}
         onDeviceRegistered={onRegistered}
+        onBridgePaired={() => {}}
         onClose={() => {}}
       />,
     );
@@ -131,6 +134,7 @@ describe('DeviceDiscovery', () => {
         householdId="home-1"
         registeredDeviceIds={new Set()}
         onDeviceRegistered={onRegistered}
+        onBridgePaired={() => {}}
         onClose={() => {}}
       />,
     );
@@ -157,6 +161,7 @@ describe('DeviceDiscovery', () => {
         householdId="home-1"
         registeredDeviceIds={new Set()}
         onDeviceRegistered={() => {}}
+        onBridgePaired={() => {}}
         onClose={() => {}}
       />,
     );
@@ -183,6 +188,7 @@ describe('DeviceDiscovery', () => {
         householdId="home-1"
         registeredDeviceIds={new Set()}
         onDeviceRegistered={() => {}}
+        onBridgePaired={() => {}}
         onClose={() => {}}
       />,
     );
@@ -203,6 +209,7 @@ describe('DeviceDiscovery', () => {
         householdId="home-1"
         registeredDeviceIds={new Set()}
         onDeviceRegistered={() => {}}
+        onBridgePaired={() => {}}
         onClose={onClose}
       />,
     );
@@ -210,6 +217,41 @@ describe('DeviceDiscovery', () => {
     await user.click(screen.getByRole('button', { name: 'Done' }));
 
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('waits for the operator to press the Hue link button and supports retry', async () => {
+    const user = userEvent.setup();
+    const candidate: DiscoveredDevice = {
+      id: 'bridge',
+      name: 'Philips Hue Bridge',
+      ipAddress: '192.168.1.20',
+      type: 'generic',
+      metadata: { driver: 'hue-bridge' },
+    };
+    const dashboard = { householdId: 'home-1', devices: [registeredLight], rules: [] };
+    const onBridgePaired = vi.fn();
+    vi.spyOn(api, 'discover').mockResolvedValue([candidate]);
+    const pair = vi
+      .spyOn(api, 'pairHueBridge')
+      .mockRejectedValueOnce(new Error('Link button required'))
+      .mockResolvedValueOnce(dashboard);
+    render(
+      <DeviceDiscovery
+        householdId="home-1"
+        registeredDeviceIds={new Set()}
+        onDeviceRegistered={() => {}}
+        onBridgePaired={onBridgePaired}
+        onClose={() => {}}
+      />,
+    );
+    await user.click(await screen.findByRole('button', { name: 'Add' }));
+    expect(screen.getByText(/Press the link button/)).toBeInTheDocument();
+    expect(pair).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Authorize' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not add Philips Hue Bridge');
+    await user.click(screen.getByRole('button', { name: 'Authorize' }));
+    expect(onBridgePaired).toHaveBeenCalledWith(dashboard);
+    expect(pair).toHaveBeenCalledWith('bridge');
   });
 
   it('sends the discovered driver metadata back when registering', async () => {
@@ -232,6 +274,7 @@ describe('DeviceDiscovery', () => {
         householdId="home-1"
         registeredDeviceIds={new Set()}
         onDeviceRegistered={() => {}}
+        onBridgePaired={() => {}}
         onClose={() => {}}
       />,
     );

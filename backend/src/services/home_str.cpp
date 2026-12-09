@@ -13,6 +13,10 @@ HomeStr::HomeStr(std::unique_ptr<Database> database, Clock clock)
   deviceManager_.setStateObserver(
       [this](const nlohmann::json& before, const nlohmann::json& after) {
         const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+        if (after.value("driver", "") == "esphome" &&
+            deviceManager_.state(after.at("id").get<std::string>()) != after) {
+          return;
+        }
         publish({{"type", "device_state"}, {"device", after}});
         handleEvent({"device_state", after.at("id").get<std::string>(), after, before});
       });
@@ -45,6 +49,26 @@ bool HomeStr::start(const std::string& householdId) {
   std::cout << "[hub] household " << householdId << ": " << loaded << " device(s) loaded; "
             << rules_.size() << " rule(s) loaded\n";
   return true;
+}
+
+CommandResult HomeStr::registerEcho(DeviceRecord& record) {
+  {
+    const std::lock_guard<std::mutex> lock(rulesMutex_);
+    record.householdId = householdId_;
+  }
+  const auto result = deviceManager_.registerEcho(record);
+  if (result.ok) {
+    publishSnapshot();
+  }
+  return result;
+}
+
+CommandResult HomeStr::pairHueBridge(const std::string& bridgeId) {
+  const auto result = deviceManager_.pairHueBridge(bridgeId);
+  if (result.ok) {
+    publishSnapshot();
+  }
+  return result;
 }
 
 RenameResult HomeStr::renameDevice(const std::string& deviceId, std::string_view name,
