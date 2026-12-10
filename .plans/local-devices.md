@@ -85,11 +85,10 @@ connection error and set the speaker status to `ERROR`.
 
 ### Day 2 desktop setup and results
 
-Sign in as an admin and open **Speakers**, then choose **Add Speaker**. Enter
-the IP address or hostname configured as `HOMESTR_ECHO_HOST`. The same form
-is available under **Devices** → **Scan for devices**. The hub verifies the speaker
+Sign in as an admin and choose **Scan for devices**. Enter the IP address or
+hostname configured as `HOMESTR_ECHO_HOST`. The hub verifies the speaker
 before saving the registration and derives its ID from the speaker's hardware
-address. The card and Speakers page share the same controls and state.
+address. The separate Speakers page was later removed; all devices share one page.
 
 Desktop browser check on 2026-12-08 used the physical Dot 2 and a temporary
 in-memory household. Adding by IP, playing the bundled sound from both views,
@@ -198,9 +197,8 @@ overrides.
 For the physical demo, start the desktop stack with both overrides as shown
 in Day 3. In **Devices**, remove the Hue bridge registration, then scan,
 select the bridge, press its link button, and authorize it again. Check
-that the original light card and routine still work. In **Speakers**, add
-the Dot 2 by address if needed. Play the test sound, adjust volume, and stop.
-Repeat playback from **Devices**. On the demo stack, stop and start only
+that the original light card and routine still work. Add the Dot 2 by address
+from **Scan for devices** if needed. Play the test sound, adjust volume, and stop. On the demo stack, stop and start only
 `echo-adapter` to show the offline state and automatic recovery.
 
 The physical Hue link-button and light-control check is still open. The

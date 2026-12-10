@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { api, ApiError } from '@/api/client';
 import { subscribe } from '@/api/websocket';
@@ -74,10 +74,8 @@ describe('ESPHome speakers', () => {
     currentTrack: '',
   };
 
-  afterEach(() => window.history.replaceState({}, '', window.location.pathname));
-
-  it('adds a speaker by host and routes playback from both views', async () => {
-    window.history.replaceState({}, '', '#speakers');
+  it('adds a speaker by host from the scan dialog and routes playback', async () => {
+    vi.spyOn(api, 'discover').mockResolvedValue([]);
     const user = userEvent.setup();
     const register = vi.spyOn(api, 'registerDevice').mockResolvedValue({ registered: speaker.id });
     vi.spyOn(api, 'getDevice').mockResolvedValue(speaker);
@@ -86,7 +84,7 @@ describe('ESPHome speakers', () => {
       playbackState: 'PLAYING',
     });
     render(<Dashboard user={mockAdmin} />);
-    await user.click(await screen.findByRole('button', { name: '+ Add Speaker' }));
+    await user.click(await screen.findByRole('button', { name: 'Scan for devices' }));
     await user.type(screen.getByLabelText('IP address or host'), 'echo.local');
     await user.click(screen.getByRole('button', { name: 'Add speaker' }));
     expect(register).toHaveBeenCalledWith({
@@ -100,14 +98,7 @@ describe('ESPHome speakers', () => {
     await user.click(play);
     expect(await screen.findByText('Playing · 25% volume')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Pause' })).toBeDisabled();
-    expect(screen.queryByRole('article', { name: 'Kitchen' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('link', { name: 'Devices' }));
-    await screen.findByRole('article', { name: 'Kitchen' });
-    await user.click(screen.getByRole('button', { name: 'Play test sound' }));
-    expect(send.mock.calls).toEqual([
-      [speaker.id, 'play', {}],
-      [speaker.id, 'play', {}],
-    ]);
+    expect(send.mock.calls).toEqual([[speaker.id, 'play', {}]]);
   });
 
   it('reflects live volume updates, a failed connection, and recovery', async () => {

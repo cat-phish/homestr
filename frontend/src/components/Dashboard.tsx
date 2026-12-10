@@ -5,7 +5,6 @@ import { subscribe } from '@/api/websocket';
 import { DeviceCard } from '@/components/DeviceCard';
 import { DeviceDiscovery } from '@/components/DeviceDiscovery';
 import { RuleForm } from '@/components/RuleForm';
-import { SpeakerRegistration } from '@/components/SpeakerRegistration';
 import { nextRunLabel, stateTriggerLabel } from '@/utils/triggers';
 import { isSpeaker } from '@/types';
 import type { AutomationRule, Device, ServerEvent, User } from '@/types';
@@ -26,8 +25,6 @@ export function Dashboard({ user }: Props) {
   const [loading, setLoading] = useState(true);
   const [stale, setStale] = useState(false);
   const [pendingRule, setPendingRule] = useState<string | null>(null);
-  const [speakersPage, setSpeakersPage] = useState(() => window.location.hash === '#speakers');
-  const [addingSpeaker, setAddingSpeaker] = useState(false);
   const [pendingSpeakers, setPendingSpeakers] = useState<Set<string>>(new Set());
   const speakerCommands = useRef(new Set<string>());
   const liveSpeakers = useRef(new Map<string, Device>());
@@ -98,16 +95,6 @@ export function Dashboard({ user }: Props) {
       unsubscribe();
     };
   }, [replaceDevice]);
-
-  useEffect(() => {
-    const navigate = () => {
-      setSpeakersPage(window.location.hash === '#speakers');
-      setDiscoveringDevices(false);
-      setAddingSpeaker(false);
-    };
-    window.addEventListener('hashchange', navigate);
-    return () => window.removeEventListener('hashchange', navigate);
-  }, []);
 
   const handleCommand = useCallback(
     (deviceId: string, command: string, params: Record<string, unknown> = {}): void => {
@@ -257,27 +244,17 @@ export function Dashboard({ user }: Props) {
     setDevices((current) =>
       current.some((entry) => entry.id === device.id) ? current : [...current, device],
     );
-    setAddingSpeaker(false);
     setError(null);
     setMessage(`Device "${device.name}" registered successfully.`);
   };
 
-  const visibleDevices = speakersPage ? devices.filter(isSpeaker) : devices;
   const routineDevices = devices.filter(
     (device) => device.type !== 'generic' || device.driver !== 'hue-bridge',
   );
 
   return (
     <main className="dashboard">
-      <nav className="dashboard__navigation" aria-label="HomeStr">
-        <a href="#devices" aria-current={speakersPage ? undefined : 'page'}>
-          Devices
-        </a>
-        <a href="#speakers" aria-current={speakersPage ? 'page' : undefined}>
-          Speakers
-        </a>
-      </nav>
-      <h2>{speakersPage ? 'Speakers' : 'Devices'}</h2>
+      <h2>Devices</h2>
       {error !== null && <p role="alert">{error}</p>}
       {message !== null && <p role="status">{message}</p>}
       {loading && <p role="status">Loading dashboard…</p>}
@@ -287,13 +264,11 @@ export function Dashboard({ user }: Props) {
         </p>
       )}
       <div className="dashboard__devices-header">
-        {visibleDevices.length === 0 ? (
-          !loading && (
-            <p>{speakersPage ? 'No speakers registered yet.' : 'No devices registered yet.'}</p>
-          )
+        {devices.length === 0 ? (
+          !loading && <p>No devices registered yet.</p>
         ) : (
           <section className="dashboard__devices">
-            {visibleDevices.map((device) => (
+            {devices.map((device) => (
               <DeviceCard
                 key={device.id}
                 device={device}
@@ -312,22 +287,13 @@ export function Dashboard({ user }: Props) {
         <button
           type="button"
           className="dashboard__add-device-btn"
-          onClick={() =>
-            speakersPage ? setAddingSpeaker(!addingSpeaker) : setDiscoveringDevices(true)
-          }
+          onClick={() => setDiscoveringDevices(true)}
           disabled={loading || user.role !== 'admin'}
           hidden={user.role !== 'admin'}
         >
-          {speakersPage ? (addingSpeaker ? 'Cancel' : '+ Add Speaker') : 'Scan for devices'}
+          Scan for devices
         </button>
       </div>
-
-      {speakersPage && addingSpeaker && householdId && (
-        <SpeakerRegistration
-          householdId={householdId}
-          onDeviceRegistered={handleDeviceRegistered}
-        />
-      )}
 
       {discoveringDevices && householdId && (
         <DeviceDiscovery
@@ -343,78 +309,74 @@ export function Dashboard({ user }: Props) {
         />
       )}
 
-      {!speakersPage && (
-        <section aria-labelledby="routines-title" className="dashboard__routines">
-          <div className="dashboard__section-heading">
-            <h2 id="routines-title">Automation routines</h2>
-            {!creating && (
-              <button
-                type="button"
-                disabled={loading || routineDevices.length === 0 || pendingRule !== null}
-                onClick={() => {
-                  setCreating(true);
-                  setMessage(null);
-                }}
-              >
-                New routine
-              </button>
-            )}
-          </div>
-          {!loading && routineDevices.length === 0 && (
-            <p>Add a device before creating a routine.</p>
+      <section aria-labelledby="routines-title" className="dashboard__routines">
+        <div className="dashboard__section-heading">
+          <h2 id="routines-title">Automation routines</h2>
+          {!creating && (
+            <button
+              type="button"
+              disabled={loading || routineDevices.length === 0 || pendingRule !== null}
+              onClick={() => {
+                setCreating(true);
+                setMessage(null);
+              }}
+            >
+              New routine
+            </button>
           )}
-          {creating && (
-            <RuleForm
-              devices={routineDevices}
-              onSaved={handleSavedRule}
-              onCancel={() => setCreating(false)}
-            />
-          )}
-          {!loading && rules.length === 0 && <p>No routines yet.</p>}
-          <ul className="dashboard__rules">
-            {rules.map((rule) => (
-              <li key={rule.id}>
-                <div className="routine-summary">
-                  <strong>{rule.name}</strong>
-                  <small>
-                    {rule.triggerType === 'MANUAL'
-                      ? 'Manual'
-                      : rule.triggerType === 'SCHEDULE'
-                        ? 'Scheduled'
-                        : 'Device state'}{' '}
-                    · {rule.actions.length} {rule.actions.length === 1 ? 'action' : 'actions'} ·{' '}
-                    {rule.enabled ? 'Enabled' : 'Disabled'}
-                  </small>
-                  {rule.triggerType === 'SCHEDULE' && <small>{nextRunLabel(rule)}</small>}
-                  {rule.triggerType === 'DEVICE_STATE' && (
-                    <small>{stateTriggerLabel(rule, devices)}</small>
-                  )}
-                </div>
-                <div className="routine-buttons">
-                  {rule.triggerType === 'MANUAL' && (
-                    <button
-                      type="button"
-                      aria-label={`Run ${rule.name}`}
-                      disabled={!rule.enabled || pendingRule !== null}
-                      onClick={() => void handleRunRule(rule)}
-                    >
-                      Run
-                    </button>
-                  )}
+        </div>
+        {!loading && routineDevices.length === 0 && <p>Add a device before creating a routine.</p>}
+        {creating && (
+          <RuleForm
+            devices={routineDevices}
+            onSaved={handleSavedRule}
+            onCancel={() => setCreating(false)}
+          />
+        )}
+        {!loading && rules.length === 0 && <p>No routines yet.</p>}
+        <ul className="dashboard__rules">
+          {rules.map((rule) => (
+            <li key={rule.id}>
+              <div className="routine-summary">
+                <strong>{rule.name}</strong>
+                <small>
+                  {rule.triggerType === 'MANUAL'
+                    ? 'Manual'
+                    : rule.triggerType === 'SCHEDULE'
+                      ? 'Scheduled'
+                      : 'Device state'}{' '}
+                  · {rule.actions.length} {rule.actions.length === 1 ? 'action' : 'actions'} ·{' '}
+                  {rule.enabled ? 'Enabled' : 'Disabled'}
+                </small>
+                {rule.triggerType === 'SCHEDULE' && <small>{nextRunLabel(rule)}</small>}
+                {rule.triggerType === 'DEVICE_STATE' && (
+                  <small>{stateTriggerLabel(rule, devices)}</small>
+                )}
+              </div>
+              <div className="routine-buttons">
+                {rule.triggerType === 'MANUAL' && (
                   <button
                     type="button"
-                    aria-label={`${rule.enabled ? 'Disable' : 'Enable'} ${rule.name}`}
-                    disabled={pendingRule !== null}
-                    onClick={() => void handleToggleRule(rule)}
+                    aria-label={`Run ${rule.name}`}
+                    disabled={!rule.enabled || pendingRule !== null}
+                    onClick={() => void handleRunRule(rule)}
                   >
-                    {pendingRule === rule.id ? 'Working…' : rule.enabled ? 'Disable' : 'Enable'}
+                    Run
                   </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+                )}
+                <button
+                  type="button"
+                  aria-label={`${rule.enabled ? 'Disable' : 'Enable'} ${rule.name}`}
+                  disabled={pendingRule !== null}
+                  onClick={() => void handleToggleRule(rule)}
+                >
+                  {pendingRule === rule.id ? 'Working…' : rule.enabled ? 'Disable' : 'Enable'}
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
     </main>
   );
 }
