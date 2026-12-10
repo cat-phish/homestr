@@ -342,6 +342,18 @@ void ApiController::registerRoutes(App& app) {
         return jsonResponse(201, hub_.ruleJson(rule));
       });
 
+  CROW_ROUTE(app, "/api/v1/rules/<string>")
+      .methods(crow::HTTPMethod::DELETE)([this](const std::string& ruleId) {
+        const auto result = hub_.removeRule(ruleId);
+        if (result.status == RuleWriteStatus::NotFound) {
+          return errorResponse(404, "unknown rule " + ruleId);
+        }
+        if (!result) {
+          return errorResponse(503, "could not delete rule");
+        }
+        return crow::response{204};
+      });
+
   CROW_ROUTE(app, "/api/v1/rules/<string>/enabled")
       .methods(crow::HTTPMethod::PUT)(
           [this](const crow::request& request, const std::string& ruleId) {

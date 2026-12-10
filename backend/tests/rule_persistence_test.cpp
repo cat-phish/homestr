@@ -65,6 +65,10 @@ class RulePersistenceTest : public ::testing::Test {
     bool failWrites = false;
     bool failReads = false;
 
+    bool deleteRule(const std::string& household, const std::string& id) override {
+      return !failWrites && InMemoryDatabase::deleteRule(household, id);
+    }
+
     bool saveRule(const RuleRecord& record) override {
       return !failWrites && InMemoryDatabase::saveRule(record);
     }
@@ -125,6 +129,18 @@ TEST_F(RulePersistenceTest, DoesNotChangeEnabledStateWhenSavingFails) {
   EXPECT_TRUE(hub_->rules().front().enabled());
   EXPECT_TRUE(database_->listRules("house-1")->front().enabled);
   EXPECT_EQ(hub_->setRuleEnabled("unknown", false).status, RuleWriteStatus::NotFound);
+}
+
+TEST_F(RulePersistenceTest, RemovesARuleOnlyWhenStorageAcceptsIt) {
+  ASSERT_TRUE(hub_->addRule(persistedRule()));
+  database_->failWrites = true;
+  EXPECT_EQ(hub_->removeRule("rule-1").status, RuleWriteStatus::StorageError);
+  EXPECT_EQ(hub_->rules().size(), 1U);
+  database_->failWrites = false;
+  ASSERT_TRUE(hub_->removeRule("rule-1"));
+  EXPECT_TRUE(hub_->rules().empty());
+  EXPECT_TRUE(database_->listRules("house-1")->empty());
+  EXPECT_EQ(hub_->removeRule("rule-1").status, RuleWriteStatus::NotFound);
 }
 
 TEST_F(RulePersistenceTest, DuplicateCreationDoesNotOverwriteSavedConfiguration) {

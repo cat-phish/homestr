@@ -198,6 +198,25 @@ export function Dashboard({ user }: Props) {
     }
   };
 
+  const handleDeleteRule = async (rule: AutomationRule): Promise<void> => {
+    if (ruleBusy.current || !window.confirm(`Delete routine "${rule.name}"?`)) {
+      return;
+    }
+    ruleBusy.current = true;
+    setPendingRule(rule.id);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.deleteRule(rule.id);
+      setRules((current) => current.filter((entry) => entry.id !== rule.id));
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : `Could not delete routine ${rule.name}`);
+    } finally {
+      ruleBusy.current = false;
+      setPendingRule(null);
+    }
+  };
+
   const handleRunRule = async (rule: AutomationRule): Promise<void> => {
     if (ruleBusy.current || !rule.enabled) {
       return;
@@ -371,6 +390,14 @@ export function Dashboard({ user }: Props) {
                   onClick={() => void handleToggleRule(rule)}
                 >
                   {pendingRule === rule.id ? 'Working…' : rule.enabled ? 'Disable' : 'Enable'}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${rule.name}`}
+                  disabled={pendingRule !== null}
+                  onClick={() => void handleDeleteRule(rule)}
+                >
+                  Delete
                 </button>
               </div>
             </li>

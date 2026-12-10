@@ -453,6 +453,27 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /rules/{ruleId}:
+    parameters:
+      - $ref: '#/components/parameters/RuleId'
+
+    delete:
+      tags: [Rules]
+      summary: Delete a rule
+      description: |
+        Deletes the rule and its actions from storage before removing it from
+        the current snapshot.
+      operationId: deleteRule
+      responses:
+        '204':
+          description: Rule deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
   /rules/{ruleId}/enabled:
     parameters:
       - $ref: '#/components/parameters/RuleId'

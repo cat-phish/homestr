@@ -229,6 +229,25 @@ RuleWriteResult HomeStr::setRuleEnabled(const std::string& ruleId, bool enabled)
   return {RuleWriteStatus::Saved};
 }
 
+RuleWriteResult HomeStr::removeRule(const std::string& ruleId) {
+  const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+  {
+    const std::lock_guard<std::mutex> lock(rulesMutex_);
+    const auto match = std::find_if(rules_.begin(), rules_.end(),
+                                    [&](const auto& rule) { return rule.id() == ruleId; });
+    if (match == rules_.end()) {
+      return {RuleWriteStatus::NotFound};
+    }
+    if (!database_->deleteRule(householdId_, ruleId)) {
+      return {RuleWriteStatus::StorageError};
+    }
+    nextRuns_.erase(ruleId);
+    rules_.erase(match);
+  }
+  publishSnapshot();
+  return {RuleWriteStatus::Saved};
+}
+
 CommandResult HomeStr::sendCommand(const std::string& deviceId, const std::string& command,
                                    const nlohmann::json& params, const std::string& actorId) {
   const std::lock_guard<std::recursive_mutex> engine(engineMutex_);

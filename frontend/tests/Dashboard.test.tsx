@@ -155,6 +155,20 @@ describe('ESPHome speakers', () => {
 });
 
 describe('dashboard routines', () => {
+  it('deletes a routine only after confirmation', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const remove = vi.spyOn(api, 'deleteRule').mockResolvedValue();
+    render(<Dashboard user={mockAdmin} />);
+    const button = await screen.findByRole('button', { name: 'Delete Bedtime' });
+    await userEvent.click(button);
+    expect(remove).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    await userEvent.click(button);
+    expect(remove).toHaveBeenCalledWith('r1');
+    await waitFor(() => expect(screen.queryByText('Bedtime')).not.toBeInTheDocument());
+    confirm.mockRestore();
+  });
+
   it('creates a routine and immediately shows the saved result', async () => {
     vi.spyOn(api, 'createRule').mockImplementation((rule) =>
       Promise.resolve({ ...rule, enabled: true }),

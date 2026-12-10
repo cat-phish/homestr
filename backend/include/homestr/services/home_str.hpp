@@ -54,6 +54,8 @@ class HomeStr {
 
   RuleWriteResult setRuleEnabled(const std::string& ruleId, bool enabled);
 
+  RuleWriteResult removeRule(const std::string& ruleId);
+
   // Evaluates every rule against `event` and dispatches the actions of those
   // that match. Returns the ids of the rules that fired.
   std::vector<std::string> handleEvent(const TriggerEvent& event);

@@ -129,7 +129,7 @@ existed. `metadata` never holds credentials; those come from the environment.
   - Owns the `Database` and the `DeviceManager`, holds the loaded
     `AutomationRule` list
   - Operations: `start(householdId)`, `handleEvent(event)`, `dashboard()`,
-    `addRule(rule)`, `setRuleEnabled(ruleId, enabled)`
+    `addRule(rule)`, `setRuleEnabled(ruleId, enabled)`, `removeRule(ruleId)`
 - **DeviceManager**:
   - Maintains `devices: List<SmartDevice>`
   - Operations: `discover()`, `registerDevice(SmartDevice)`,
@@ -302,7 +302,7 @@ Admin-only, from the device card in the WebUI.
 - Startup loads persisted rules as well as devices. Repeated startup replaces
   the rule snapshot rather than appending duplicates. Enabled and disabled rules,
   empty action lists, trigger payloads, and action parameters survive restart.
-- Creation and enable/disable changes are persisted before the in-memory
+- Creation, deletion, and enable/disable changes are persisted before the in-memory
   snapshot changes. Duplicate creation returns 409, an unknown rule returns 404,
   and persistence failures return 503 without reporting a successful change.
 - Rule reads return a snapshot by value; mutations are synchronized so concurrent

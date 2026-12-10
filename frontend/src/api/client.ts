@@ -162,6 +162,9 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }),
 
+  deleteRule: (ruleId: string): Promise<void> =>
+    request<void>(`/rules/${encodeURIComponent(ruleId)}`, { method: 'DELETE' }),
+
   triggerRule: (ruleId: string): Promise<{ fired: string[] }> =>
     request<{ fired: string[] }>(`/rules/${encodeURIComponent(ruleId)}/trigger`, {
       method: 'POST',
