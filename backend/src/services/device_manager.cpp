@@ -240,7 +240,8 @@ CommandResult DeviceManager::pairHueBridge(const std::string& bridgeId) {
       return owner.empty() && metadata.value("driver", std::string{}) == "hue" &&
              metadata.value("uniqueId", std::string{}).empty() &&
              device->ipAddress() == light.ipAddress &&
-             metadata.value("lightId", std::string{}) == light.metadata.at("lightId");
+             metadata.value("lightId", std::string{}) ==
+                 light.metadata.at("lightId").get<std::string>();
     });
     if (match != devices_.end()) {
       light.id = (*match)->id();
