@@ -44,12 +44,17 @@ class HomeStr {
 
   Database& database() noexcept { return *database_; }
 
+  CommandResult registerEcho(DeviceRecord& record);
+  CommandResult pairHueBridge(const std::string& bridgeId);
+
   std::vector<AutomationRule> rules() const;
 
   // Persist before publishing changes; distinguish conflicts from storage failures.
   RuleWriteResult addRule(AutomationRule rule);
 
   RuleWriteResult setRuleEnabled(const std::string& ruleId, bool enabled);
+
+  RuleWriteResult removeRule(const std::string& ruleId);
 
   // Evaluates every rule against `event` and dispatches the actions of those
   // that match. Returns the ids of the rules that fired.

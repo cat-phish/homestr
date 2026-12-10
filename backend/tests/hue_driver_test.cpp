@@ -1,5 +1,6 @@
 #include "homestr/services/hue_driver.hpp"
 
+#include <atomic>
 #include <string>
 #include <thread>
 #include <utility>
@@ -10,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "homestr/models/light.hpp"
+#include "homestr/services/device_manager.hpp"
 
 namespace homestr {
 namespace {
@@ -115,18 +117,27 @@ TEST(HueDriverTest, UnreachableBridgeReportsUnreachable) {
 // A local stand-in for the bridge, answering PUT .../lights/<id>/state.
 class FakeBridge {
  public:
-  explicit FakeBridge(std::string reply) : reply_(std::move(reply)) {
+  explicit FakeBridge(std::string reply, std::string stateReply = {})
+      : reply_(std::move(reply)), stateReply_(std::move(stateReply)) {
+    server_.Get("/api/config", [](const httplib::Request&, httplib::Response& response) {
+      response.set_content(R"({"bridgeid":"001788FFFE123456"})", "application/json");
+    });
+    server_.Post("/api", [this](const httplib::Request&, httplib::Response& response) {
+      response.set_content(linkPressed_ ? R"([{"success":{"username":"test-user"}}])"
+                                        : R"([{"error":{"type":101}}])",
+                           "application/json");
+    });
     server_.Get(R"(/api/([^/]+)/lights)",
                 [this](const httplib::Request& request, httplib::Response& response) {
                   path_ = request.path;
                   response.set_content(reply_, "application/json");
                 });
-    server_.Put(R"(/api/([^/]+)/lights/([^/]+)/state)",
-                [this](const httplib::Request& request, httplib::Response& response) {
-                  path_ = request.path;
-                  body_ = nlohmann::json::parse(request.body, nullptr, false);
-                  response.set_content(reply_, "application/json");
-                });
+    server_.Put(R"(/api/([^/]+)/lights/([^/]+)/state)", [this](const httplib::Request& request,
+                                                               httplib::Response& response) {
+      path_ = request.path;
+      body_ = nlohmann::json::parse(request.body, nullptr, false);
+      response.set_content(stateReply_.empty() ? reply_ : stateReply_, "application/json");
+    });
     port_ = server_.bind_to_any_port("127.0.0.1");
     thread_ = std::thread([this] { server_.listen_after_bind(); });
     server_.wait_until_ready();
@@ -142,6 +153,8 @@ class FakeBridge {
 
   std::string url() const { return "http://127.0.0.1:" + std::to_string(port_); }
 
+  void pressLinkButton() { linkPressed_ = true; }
+
   // Read after send() returns; the handler has finished by then.
   const std::string& path() const { return path_; }
 
@@ -149,6 +162,8 @@ class FakeBridge {
 
  private:
   std::string reply_;
+  std::string stateReply_;
+  std::atomic_bool linkPressed_ = false;
   httplib::Server server_;
   int port_ = 0;
   std::thread thread_;
@@ -221,7 +236,10 @@ TEST(HueDiscoveryTest, CandidatesCarryDriverMetadataAndSkipPlugs) {
   EXPECT_EQ(sofa.status, "ONLINE");
   EXPECT_TRUE(sofa.powerOn);
   EXPECT_EQ(sofa.attributes.at("brightness"), 100);
-  EXPECT_EQ(sofa.metadata, (nlohmann::json{{"driver", "hue"}, {"lightId", "1"}, {"color", true}}));
+  EXPECT_EQ(sofa.metadata, (nlohmann::json{{"driver", "hue"},
+                                           {"lightId", "1"},
+                                           {"color", true},
+                                           {"uniqueId", "00:17:88:01:00:aa:bb:01-0b"}}));
 
   const DeviceRecord& hallway = candidates.at(1);
   EXPECT_EQ(hallway.status, "OFFLINE");
@@ -260,6 +278,79 @@ TEST(HueDiscoveryTest, BridgeErrorsAndMissingConfigYieldNothing) {
   EXPECT_TRUE(discoverHueLights({bridge.url(), "wrong-user"}).empty());
   EXPECT_TRUE(discoverHueLights({"", ""}).empty());
   EXPECT_TRUE(discoverHueLights({"http://127.0.0.1:9", "user"}).empty());
+}
+
+TEST(HueDiscoveryTest, DeduplicatesBridgesAndEchoAdvertisementsByProtocolId) {
+  DeviceRecord hue;
+  hue.id = hueDeviceId("bridge:001788fffe123456");
+  hue.metadata = {{"driver", "hue-bridge"}};
+  hue.ipAddress = "192.168.1.10";
+  auto duplicate = hue;
+  duplicate.ipAddress = "192.168.1.11";
+  DeviceRecord echo;
+  echo.id = echoDeviceId("001122334455");
+  echo.metadata = {{"driver", "esphome"}};
+  InMemoryDatabase database;
+  DeviceManager manager(database, nullptr, [&] { return std::vector{hue, duplicate, echo, echo}; });
+  const auto devices = manager.discover();
+  ASSERT_EQ(devices.size(), 2U);
+  EXPECT_EQ(devices[0].id, hue.id);
+  EXPECT_EQ(devices[1].id, echo.id);
+}
+
+TEST(HueDiscoveryTest, RemovingAndPairingAgainReusesLightsAndPreservesRoutines) {
+  const auto movedLights =
+      nlohmann::json{{"12", BRIDGE_LIGHTS.at("1")}, {"2", BRIDGE_LIGHTS.at("2")}};
+  FakeBridge first(BRIDGE_LIGHTS.dump(), R"([{"success":{}}])");
+  FakeBridge moved(movedLights.dump(), R"([{"success":{}}])");
+  DeviceRecord bridge;
+  bridge.id = hueDeviceId("bridge:001788fffe123456");
+  bridge.name = "Hue bridge";
+  bridge.status = "ONLINE";
+  bridge.ipAddress = "127.0.0.1";
+  bridge.metadata = {
+      {"driver", "hue-bridge"}, {"identity", "001788fffe123456"}, {"url", first.url()}};
+  InMemoryDatabase database;
+  DeviceManager manager(database, nullptr, [&] { return std::vector{bridge}; });
+  manager.loadHousehold("home");
+  auto legacy = hueCandidates({first.url(), "old-user"}, BRIDGE_LIGHTS).front();
+  legacy.householdId = "home";
+  legacy.id = "legacy-light";
+  legacy.name = "My lamp";
+  legacy.metadata.erase("uniqueId");
+  ASSERT_TRUE(manager.registerDevice(legacy));
+  RuleRecord rule;
+  rule.id = "rule";
+  rule.householdId = "home";
+  rule.actions = {{legacy.id, "turnOn", nlohmann::json::object()}};
+  ASSERT_TRUE(database.saveRule(rule));
+
+  EXPECT_FALSE(manager.pairHueBridge(bridge.id).ok);
+  EXPECT_EQ(manager.size(), 1U);
+  first.pressLinkButton();
+  const auto paired = manager.pairHueBridge(bridge.id);
+  ASSERT_TRUE(paired.ok) << paired.error;
+  EXPECT_EQ(manager.size(), 3U);
+  EXPECT_TRUE(manager.discover().empty());
+  EXPECT_EQ(manager.state(legacy.id)->at("name"), "My lamp");
+  EXPECT_EQ(manager.state(bridge.id)->at("driver"), "hue-bridge");
+  EXPECT_EQ(manager.snapshot().dump().find("test-user"), std::string::npos);
+  EXPECT_TRUE(manager.sendCommand(legacy.id, "turnOff", nlohmann::json::object(), "").ok);
+  EXPECT_EQ(first.path(), "/api/test-user/lights/1/state");
+
+  ASSERT_TRUE(manager.unregisterDevice(bridge.id));
+  ASSERT_EQ(manager.loadHousehold("home"), 2U);
+  EXPECT_EQ(manager.state(legacy.id)->at("status"), "OFFLINE");
+  EXPECT_FALSE(manager.sendCommand(legacy.id, "turnOn", nlohmann::json::object(), "").ok);
+  EXPECT_EQ(manager.discover().size(), 1U);
+
+  bridge.metadata["url"] = moved.url();
+  moved.pressLinkButton();
+  ASSERT_TRUE(manager.pairHueBridge(bridge.id).ok);
+  ASSERT_EQ(manager.loadHousehold("home"), 3U);
+  EXPECT_EQ(database.listRules("home")->front().actions.front().deviceId, legacy.id);
+  EXPECT_TRUE(manager.sendCommand(legacy.id, "turnOn", nlohmann::json::object(), "").ok);
+  EXPECT_EQ(moved.path(), "/api/test-user/lights/12/state");
 }
 
 }  // namespace

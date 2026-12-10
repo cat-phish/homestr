@@ -1,0 +1,17 @@
+# Linux desktop override for LAN multicast discovery.
+services:
+  backend:
+    environment:
+      HOMESTR_DISCOVERY_FILE: /discovery/devices.json
+    volumes:
+      - lan-discovery:/discovery:ro
+
+  lan-discovery:
+    build: ./lan-discovery
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - lan-discovery:/discovery
+
+volumes:
+  lan-discovery:

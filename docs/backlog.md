@@ -109,22 +109,21 @@ manageable.
 
 ### 4. Control a physical device with reliable feedback
 
-**Size: XL · Importance: High**
+**Size: XL · Importance: High · Status: In progress**
+
+**Delivered:** The device manager supports hardware drivers, and the configured
+Philips Hue bridge controls registered lights. Speaker controls are simulated.
 
 **What:** Make a dashboard command affect a supported physical device, with clear
 feedback when the device does not respond.
 
-**How:** Introduce a driver interface behind the device manager and implement
-one protocol first, such as Shelly or Tasmota over HTTP. Define what constitutes
-confirmation for that protocol. Send commands through the driver, update state
-from confirmed results, and report failures without displaying an unconfirmed
-change as successful. Add health checks and last-seen tracking so availability
-reflects device communication. Verify success, timeout, and recovery behavior
-using a controlled device endpoint and physical hardware where available.
+**How:** Validate the next hardware driver with the modified Echo speakers in
+task 11. Update state from device reports or confirmed results, surface command
+failures, and track availability. Verify success, timeout, and recovery on
+physical hardware.
 
-**Why:** Commands currently change stored model state without communicating with
-hardware. Real device I/O is necessary for HomeStr to function as a home
-automation hub, and honest feedback makes its controls trustworthy.
+**Why:** Household members need to know whether commands reached the device and
+whether the displayed state is current.
 
 **Dependencies:** Secure access and integration coverage. Aligns with roadmap
 Step 5; split driver infrastructure, one device integration, and health
@@ -132,16 +131,25 @@ monitoring into separate implementation tasks.
 
 ### 5. Discover and register devices from the app
 
-**Size: L · Importance: High**
+**Size: L · Importance: High · Status: In progress**
+
+**Delivered:** The admin's Add Device dialog lists and registers lights from the
+configured Hue bridge.
 
 **What:** Let an administrator find a supported device on the local network,
 name it, and add it to the dashboard without using the terminal.
 
-**How:** Implement discovery for the first supported device family. Add an
-administrator setup screen with scan progress, discovered candidates, naming,
-and registration feedback. Identify devices consistently to prevent duplicate
-registration. Persist registrations and provide useful guidance when a scan
-finds no supported devices.
+**How:** Test mDNS from both the home desktop and the Docker Compose backend.
+If only the desktop receives advertisements, run a LAN-facing discovery helper
+on the host. Start discovery with the hub and serve cached candidates with
+last-seen times through the existing admin endpoint. Keep manual refresh and a
+host/IP fallback. Require admin approval before registering a candidate. Use
+stable protocol identities so address changes update existing devices.
+
+**Acceptance:** Both supported speakers appear in Add Device without entering
+IPs once task 11 confirms their discovery protocol. A speaker that changes
+address keeps its registration. Add Hue bridge discovery and link-button pairing
+as a follow-up, preserving configured bridge access and existing light IDs.
 
 **Why:** Device setup is a basic onboarding step. A dashboard that requires
 manual API calls or demo seeding is difficult for a household to adopt.
@@ -253,8 +261,7 @@ execution. Automation commands have RULE audit attribution and push live state
 updates. Verified with unit tests and disposable MariaDB/browser checks.
 
 **Integration follow-up:** Physical-device state ingestion uses the same change
-path when drivers and monitoring are implemented under task 4. The current app
-is still a device simulator.
+path as drivers and monitoring are extended under task 4.
 
 **What:** Run an action when a device enters a selected state.
 
@@ -270,12 +277,58 @@ in the home. Loop protection is necessary to keep interacting rules reliable.
 **Dependencies:** Rule persistence, reliable state events, and a rule editor.
 Aligns with roadmap Step 4.
 
+### 11. Control modified Echo speakers running hassmic
+
+**Size: L · Importance: High**
+
+**What:** Add the two modified Echo speakers to HomeStr and control their
+supported playback and volume features from the dashboard and routines.
+
+**Progress:** The desktop discovered one `hassmic` Echo over mDNS, and the
+HomeStr backend container reached its encrypted ESPHome API port (TCP 26053).
+
+**How:** Connect directly from HomeStr to each Echo's advertised ESPHome
+endpoint. Prototype with [`aioesphomeapi`](https://github.com/esphome/aioesphomeapi)
+and use the existing device driver interface. On an already configured Echo,
+reuse its existing encryption key from server-side secret storage. First list
+its media-player entities and confirm that media state subscriptions coexist
+with existing clients. Then implement the playback and volume commands the
+installed build exposes.
+
+**Acceptance:** From the home desktop Compose deployment, an admin can add one
+Echo, play a test clip from a LAN URL reachable by the Echo, use the playback
+and volume controls its firmware exposes, and see device-reported state. The
+speaker reports a disconnect and recovers after reboot. Repeat with the second
+speaker, verify independent control, and check that Hue lights and routines
+continue to work.
+
+**Dependencies:** Verify authenticated access to the first Echo, then build on
+tasks 4 and 5.
+
+### 12. Publish HomeStr images to Docker Hub and deploy on Unraid
+
+**Size: L · Importance: Medium · Status: Deferred**
+
+**What:** Install and upgrade HomeStr on the home Unraid server using versioned
+images pulled from Docker Hub.
+
+**How:** Build and publish tagged production images for the frontend, backend,
+and any required discovery or speaker adapter. Provide deployment
+configuration for persistent MariaDB storage, local secrets, and LAN access
+for device discovery and control. Verify a fresh installation, persistent state
+across an upgrade, and Hue and speaker operation on Unraid.
+
+**Dependencies:** Verify the desktop Compose discovery and speaker workflow
+first. Confirm the Unraid host architecture and network setup before packaging.
+
 ## Suggested delivery order
 
 Secure access, rule persistence, and manual routine creation are complete. The
 database integration checks run locally; add them to CI next. Connection
-visibility is complete, and scheduled and device-state triggers are available. Continue with one physical-device integration and onboarding for that
-device family.
+visibility is complete, and scheduled and device-state triggers are available.
+For device work, confirm the Echo protocol and validate mDNS on the desktop,
+then deliver Echo control and automatic onboarding. Keep Docker Hub publishing
+and Unraid deployment deferred until the desktop workflow is verified.
 
 Complete household isolation and assignments before expanding to multiple
 households or restricted members. Activity history, scenes, and state-based

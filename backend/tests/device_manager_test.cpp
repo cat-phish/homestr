@@ -277,6 +277,115 @@ TEST_F(DriverBackedDeviceTest, DevicesWithoutDriverStaySimulated) {
   EXPECT_TRUE(sent_.empty());
 }
 
+class EchoDeviceTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    database_.connect();
+    answer_ = DriverResult::sent();
+    answer_.hardwareAddress = "001122aabbcc";
+    answer_.speakerReport =
+        SpeakerReport{PlaybackState::Stopped, 25, false, false, false, true, true};
+  }
+
+  class Echo final : public DeviceDriver {
+   public:
+    explicit Echo(EchoDeviceTest& fixture) : fixture_(fixture) {}
+
+    DriverResult send(const SmartDevice&, std::string_view command,
+                      const nlohmann::json& params) override {
+      fixture_.command_ = command;
+      fixture_.params_ = params;
+      return fixture_.answer_;
+    }
+
+   private:
+    EchoDeviceTest& fixture_;
+  };
+
+  DriverFactory factory() {
+    return [this](const DeviceRecord&) { return std::make_unique<Echo>(*this); };
+  }
+
+  InMemoryDatabase database_;
+  DriverResult answer_;
+  std::string command_;
+  nlohmann::json params_;
+};
+
+TEST_F(EchoDeviceTest, ManualRegistrationPersistsIdentityAndRefreshesAfterReload) {
+  DeviceManager manager{database_, factory()};
+  auto record = makeSpeakerRecord();
+  record.id.clear();
+  ASSERT_TRUE(manager.registerEcho(record).ok);
+  EXPECT_EQ(command_, "connect");
+  EXPECT_TRUE(manager.state(record.id)->at("connected"));
+  EXPECT_EQ(database_.findDevice(record.id)->metadata.at("hardwareAddress"), "001122aabbcc");
+
+  auto duplicate = record;
+  duplicate.ipAddress = "echo.local";
+  EXPECT_FALSE(manager.registerEcho(duplicate).ok);
+  EXPECT_EQ(duplicate.id, record.id);
+
+  DeviceManager restarted{database_, factory()};
+  ASSERT_EQ(restarted.loadHousehold(record.householdId), 1U);
+  EXPECT_EQ(restarted.state(record.id)->at("status"), "OFFLINE");
+  nlohmann::json broadcast;
+  restarted.setStateObserver([&](const auto&, const auto& after) { broadcast = after; });
+  answer_.speakerReport->volume = 65;
+  restarted.refreshSpeakers();
+  EXPECT_EQ(broadcast.at("volume"), 65);
+  EXPECT_EQ(broadcast.at("status"), "ONLINE");
+  EXPECT_EQ(database_.event_count(), 0U);
+}
+
+TEST_F(EchoDeviceTest, RegistrationCanBeRetriedAfterConnectionFailure) {
+  DeviceManager manager{database_, factory()};
+  auto record = makeSpeakerRecord();
+  const auto online = answer_;
+  answer_ = DriverResult::unreachable("Echo disconnected");
+  EXPECT_EQ(manager.registerEcho(record).error, "Echo disconnected");
+  EXPECT_EQ(manager.size(), 0U);
+  EXPECT_TRUE(database_.listDevices(record.householdId).empty());
+
+  answer_ = online;
+  ASSERT_TRUE(manager.registerEcho(record).ok);
+  EXPECT_EQ(manager.size(), 1U);
+}
+
+TEST_F(EchoDeviceTest, CommandsUseDriverReportsAndAnUnreachableSpeakerCanRecover) {
+  DeviceManager manager{database_, factory()};
+  auto record = makeSpeakerRecord();
+  ASSERT_TRUE(manager.registerEcho(record).ok);
+  answer_.speakerReport->playback = PlaybackState::Playing;
+  ASSERT_TRUE(manager.sendCommand(record.id, "play", nlohmann::json::object(), "user").ok);
+  EXPECT_EQ(command_, "play");
+  EXPECT_EQ(manager.state(record.id)->at("playbackState"), "PLAYING");
+
+  answer_.speakerReport->volume = 50;
+  ASSERT_TRUE(manager.sendCommand(record.id, "setVolume", {{"level", 50}}, "user").ok);
+  EXPECT_EQ(command_, "setVolume");
+  EXPECT_EQ(params_.at("level"), 50);
+  EXPECT_EQ(manager.state(record.id)->at("volume"), 50);
+
+  const auto online = answer_;
+  answer_.status = DriverStatus::Rejected;
+  answer_.error = "mute unconfirmed";
+  EXPECT_FALSE(manager.sendCommand(record.id, "mute", nlohmann::json::object(), "user").ok);
+  EXPECT_EQ(manager.state(record.id)->at("muted"), false);
+
+  nlohmann::json broadcast;
+  manager.setStateObserver([&](const auto&, const auto& after) { broadcast = after; });
+  answer_ = DriverResult::unreachable("Echo disconnected");
+  EXPECT_FALSE(manager.sendCommand(record.id, "stop", nlohmann::json::object(), "user").ok);
+  EXPECT_EQ(broadcast.at("status"), "ERROR");
+  EXPECT_EQ(broadcast.at("connected"), false);
+  answer_ = online;
+  manager.refreshSpeakers();
+  EXPECT_EQ(broadcast.at("status"), "ONLINE");
+  EXPECT_EQ(broadcast.at("playbackState"), "PLAYING");
+  EXPECT_EQ(database_.event_count(), 4U);
+}
+
 DeviceRecord hueCandidate(std::string id, std::string lightId) {
   DeviceRecord record = makeLightRecord(std::move(id));
   record.householdId = "";

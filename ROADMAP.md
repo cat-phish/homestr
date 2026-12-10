@@ -32,7 +32,7 @@ at registration time, and "turn on the light" means "record that the light is on
 | Commands applied to the model and persisted to the subtype tables | Device I/O: Hue lights only |
 | Audit trail in `device_events`, failures included | Discovery: Hue bridge lights only; no LAN scan |
 | Dashboard push; scheduled and device-state execution with chain limits | Physical device state monitoring |
-| WebUI manual/scheduled/device-state creation, action ordering, next run, Run and toggles | Rule editing/deletion endpoints |
+| WebUI manual/scheduled/device-state creation, action ordering, next run, Run and toggles | Rule editing endpoint |
 | Backend and frontend unit suites; disposable-stack auth smoke test | Single hard-coded household |
 
 Every gap is also tracked under "Open items" in
@@ -121,7 +121,8 @@ has nothing built yet.
 - **Done** — WebUI manual routine creation with ordered actions, validation, Run,
   and enable/disable controls (Step 7).
 - **Done** — Scheduled/device-state creation forms and next-run display.
-- **To Do** — Editing/deleting saved rules.
+- **Done** — Deleting saved rules.
+- **To Do** — Editing saved rules.
 
 ### 8. Testing & Quality Assurance
 
@@ -198,7 +199,7 @@ restrictions remain under Smaller items.
       ordered action lists, disable/restart/re-enable/restart/execute, dashboard
       and WebSocket snapshots, and forced transaction rollback.
 
-Rule editing/deletion endpoints and a frontend editor remain future work.
+Rules can be deleted. A rule editing endpoint and frontend editor remain future work.
 Database integration checks still need CI wiring in Step 3.
 
 ## Step 3 — Close the integration test gap
@@ -279,7 +280,8 @@ Where the project stops being a simulation. Write the spec before the code.
 - [x] Manual routine creation: names, supported device commands and parameters,
       ordered actions, validation, pending/error handling, and saved results.
 - [x] Run enabled manual routines and refresh device states; retain enable/disable.
-- [ ] Editing/deleting saved rules.
+- [x] Deleting saved rules.
+- [ ] Editing saved rules.
 - [x] Scheduled/device-state creation forms and next-run display.
 - [x] Dashboard connection status: reconnecting indicator, outdated device marks,
       refresh from the hub's snapshot on reconnect.

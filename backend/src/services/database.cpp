@@ -228,6 +228,18 @@ bool InMemoryDatabase::saveDevice(const DeviceRecord& record) {
   return true;
 }
 
+bool InMemoryDatabase::saveDevices(const std::vector<DeviceRecord>& records) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto previous = devices_;
+  for (const auto& record : records) {
+    if (!saveDevice(record)) {
+      devices_ = std::move(previous);
+      return false;
+    }
+  }
+  return true;
+}
+
 bool InMemoryDatabase::deleteDevice(const std::string& deviceId) {
   const std::lock_guard<std::recursive_mutex> lock(mutex_);
   const auto removed =
@@ -562,29 +574,25 @@ class MariaDbDatabase : public Database {
     }
   }
 
-  bool saveDevice(const DeviceRecord& record) override {
+  bool saveDevice(const DeviceRecord& record) override { return saveDevices({record}); }
+
+  bool saveDevices(const std::vector<DeviceRecord>& records) override {
     const auto lock = acquire();
     try {
-      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
-          "INSERT INTO devices (id, household_id, name, ip_address, "
-          "device_type, status, "
-          "power_on, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-          "ON DUPLICATE KEY UPDATE household_id = VALUES(household_id), "
-          "name = VALUES(name), "
-          "ip_address = VALUES(ip_address), status = VALUES(status), "
-          "power_on = VALUES(power_on), metadata = VALUES(metadata)"));
-      statement->setString(1, record.id);
-      statement->setString(2, record.householdId);
-      statement->setString(3, record.name);
-      statement->setString(4, record.ipAddress);
-      statement->setString(5, record.deviceType);
-      statement->setString(6, record.status);
-      statement->setBoolean(7, record.powerOn);
-      statement->setString(8, record.metadata.is_object() ? record.metadata.dump() : "{}");
-      statement->executeUpdate();
-      return saveSubtype(record);
-    } catch (const sql::SQLException& error) {
-      std::cerr << "[db] saveDevice: " << error.what() << '\n';
+      connection_->setAutoCommit(false);
+      for (const auto& record : records) {
+        writeDevice(record);
+      }
+      connection_->commit();
+      connection_->setAutoCommit(true);
+      return true;
+    } catch (const std::exception&) {
+      try {
+        connection_->rollback();
+        connection_->setAutoCommit(true);
+      } catch (const sql::SQLException&) {
+      }
+      std::cerr << "[db] could not save device registrations\n";
       return false;
     }
   }
@@ -668,7 +676,28 @@ class MariaDbDatabase : public Database {
     return record;
   }
 
-  bool saveSubtype(const DeviceRecord& record) {
+  void writeDevice(const DeviceRecord& record) {
+    std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+        "INSERT INTO devices (id, household_id, name, ip_address, "
+        "device_type, status, "
+        "power_on, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE household_id = VALUES(household_id), "
+        "name = VALUES(name), "
+        "ip_address = VALUES(ip_address), status = VALUES(status), "
+        "power_on = VALUES(power_on), metadata = VALUES(metadata)"));
+    statement->setString(1, record.id);
+    statement->setString(2, record.householdId);
+    statement->setString(3, record.name);
+    statement->setString(4, record.ipAddress);
+    statement->setString(5, record.deviceType);
+    statement->setString(6, record.status);
+    statement->setBoolean(7, record.powerOn);
+    statement->setString(8, record.metadata.is_object() ? record.metadata.dump() : "{}");
+    statement->executeUpdate();
+    saveSubtype(record);
+  }
+
+  void saveSubtype(const DeviceRecord& record) {
     if (record.deviceType == "light") {
       std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
           "INSERT INTO device_light (device_id, brightness, color) VALUES "
@@ -679,7 +708,7 @@ class MariaDbDatabase : public Database {
       statement->setInt(2, record.attributes.value("brightness", 100));
       statement->setString(3, record.attributes.value("color", std::string{"#FFFFFF"}));
       statement->executeUpdate();
-      return true;
+      return;
     }
 
     if (record.deviceType == "speaker") {
@@ -697,10 +726,7 @@ class MariaDbDatabase : public Database {
       statement->setString(4, record.attributes.value("playbackState", std::string{"STOPPED"}));
       statement->setString(5, record.attributes.value("currentTrack", std::string{}));
       statement->executeUpdate();
-      return true;
     }
-
-    return true;
   }
 
   // Managed hosts (Railway, RDS, ...) drop idle connections via wait_timeout or the TCP proxy,

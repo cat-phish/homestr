@@ -2,6 +2,8 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -9,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "homestr/models/smart_device.hpp"
+#include "homestr/models/smart_speaker.hpp"
 #include "homestr/services/database.hpp"
 
 namespace homestr {
@@ -23,15 +26,17 @@ enum class DriverStatus {
 struct DriverResult {
   DriverStatus status = DriverStatus::Rejected;
   std::string error;  // empty when Sent
+  std::optional<SpeakerReport> speakerReport;
+  std::string hardwareAddress;
 
-  static DriverResult sent() { return {DriverStatus::Sent, {}}; }
+  static DriverResult sent() { return {DriverStatus::Sent, {}, std::nullopt, {}}; }
 
   static DriverResult rejected(std::string reason) {
-    return {DriverStatus::Rejected, std::move(reason)};
+    return {DriverStatus::Rejected, std::move(reason), std::nullopt, {}};
   }
 
   static DriverResult unreachable(std::string reason) {
-    return {DriverStatus::Unreachable, std::move(reason)};
+    return {DriverStatus::Unreachable, std::move(reason), std::nullopt, {}};
   }
 };
 
@@ -50,14 +55,21 @@ class DeviceDriver {
 // device without one, which stays simulated.
 using DriverFactory = std::function<std::unique_ptr<DeviceDriver>(const DeviceRecord&)>;
 
-// Knows the `hue` driver, configured from HUE_BRIDGE_URL and HUE_USERNAME.
+// Configures the Hue and ESPHome drivers from the deployment environment.
 DriverFactory defaultDriverFactory();
 
-// Returns registration candidates, metadata included. May do network I/O, so
-// DeviceManager calls it outside its lock.
+class DiscoveryError : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
+// Returns registration candidates with metadata. DeviceManager calls this outside its lock.
 using DiscoverySource = std::function<std::vector<DeviceRecord>()>;
 
-// The Hue bridge when HUE_BRIDGE_URL and HUE_USERNAME are set, else nothing.
+// Stable id shared by ESPHome discovery and registration.
+std::string echoDeviceId(const std::string& hardwareAddress);
+
+// LAN advertisements and lights from the configured Hue bridge.
 DiscoverySource defaultDiscoverySource();
 
 }  // namespace homestr

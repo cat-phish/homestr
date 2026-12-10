@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -197,50 +198,104 @@ std::vector<DeviceRecord> hueCandidates(const HueConfig& config, const nlohmann:
     if (!state.contains("bri") || !state.at("bri").is_number_integer()) {
       continue;  // on/off only: no driver for it yet
     }
-    const std::string uniqueId = light.value("uniqueid", std::string{host + "/" + lightId});
+    const auto uniqueId = light.contains("uniqueid") && light.at("uniqueid").is_string()
+                              ? light.at("uniqueid").get<std::string>()
+                              : std::string{};
+    if (lightId.empty() || lightId.find_first_not_of("0123456789") != std::string::npos) {
+      continue;
+    }
 
     DeviceRecord record;
-    record.id = hueDeviceId(uniqueId);
-    record.name = light.value("name", std::string{"Hue light " + lightId});
+    record.id = hueDeviceId(uniqueId.empty() ? host + "/" + lightId : uniqueId);
+    record.name = light.contains("name") && light.at("name").is_string()
+                      ? light.at("name").get<std::string>()
+                      : "Hue light " + lightId;
     record.ipAddress = host;
     record.deviceType = "light";
-    record.status = state.value("reachable", false) ? "ONLINE" : "OFFLINE";
-    record.powerOn = state.value("on", false);
+    record.status =
+        state.contains("reachable") && state.at("reachable") == true ? "ONLINE" : "OFFLINE";
+    record.powerOn = state.contains("on") && state.at("on") == true;
     const int bri = state.at("bri").get<int>();
     record.attributes = {
         {"brightness", static_cast<int>(std::lround(std::clamp(bri, 0, HUE_MAX_BRIGHTNESS) * 100.0 /
                                                     HUE_MAX_BRIGHTNESS))},
         {"color", "#FFFFFF"}};
     record.metadata = {{"driver", "hue"}, {"lightId", lightId}, {"color", state.contains("xy")}};
+    record.metadata["uniqueId"] = uniqueId;
     candidates.push_back(std::move(record));
   }
   return candidates;
 }
 
-std::vector<DeviceRecord> discoverHueLights(const HueConfig& config) {
+std::optional<std::string> hueBridgeIdentity(const HueConfig& config) {
+  auto client = bridgeClient(config);
+  const auto response = client.Get("/api/config");
+  if (!response || response->status != 200) {
+    return std::nullopt;
+  }
+  const auto body = nlohmann::json::parse(response->body, nullptr, false);
+  if (!body.contains("bridgeid") || !body.at("bridgeid").is_string()) {
+    return std::nullopt;
+  }
+  auto id = body.at("bridgeid").get<std::string>();
+  std::transform(id.begin(), id.end(), id.begin(),
+                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  if (id.size() != 16 || id.find_first_not_of("0123456789abcdef") != std::string::npos) {
+    return std::nullopt;
+  }
+  return id;
+}
+
+CommandResult authorizeHueBridge(HueConfig& config, const std::string& expectedIdentity) {
+  if (hueBridgeIdentity(config) != expectedIdentity) {
+    return CommandResult::failure("Could not verify the Hue bridge. Scan again and retry.");
+  }
+  auto client = bridgeClient(config);
+  const auto response = client.Post("/api", R"({"devicetype":"homestr#hub"})", "application/json");
+  if (!response || response->status != 200) {
+    return CommandResult::failure("Could not reach the Hue bridge.");
+  }
+  const auto body = nlohmann::json::parse(response->body, nullptr, false);
+  if (body.is_array()) {
+    for (const auto& entry : body) {
+      if (entry.contains("error") && entry.at("error").is_object() &&
+          entry.at("error").contains("type") && entry.at("error").at("type") == 101) {
+        return CommandResult::failure("Press the link button on the Hue bridge and try again.");
+      }
+      if (entry.contains("success") && entry.at("success").contains("username") &&
+          entry.at("success").at("username").is_string()) {
+        const auto key = entry.at("success").at("username").get<std::string>();
+        if (!key.empty() &&
+            key.find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") ==
+                std::string::npos) {
+          config.username = key;
+          return CommandResult::success();
+        }
+      }
+    }
+  }
+  return CommandResult::failure("The Hue bridge did not authorize HomeStr.");
+}
+
+std::optional<std::vector<DeviceRecord>> readHueLights(const HueConfig& config) {
   if (!config.valid()) {
-    return {};
+    return std::nullopt;
   }
-  httplib::Client client = bridgeClient(config);
-  // The path embeds the username; never log it.
-  const httplib::Result response = client.Get("/api/" + config.username + "/lights");
-  if (!response) {
-    std::cerr << "[discovery] hue bridge unreachable: " << httplib::to_string(response.error())
-              << '\n';
-    return {};
+  auto client = bridgeClient(config);
+  const auto response = client.Get("/api/" + config.username + "/lights");
+  if (!response || response->status != 200) {
+    return std::nullopt;
   }
-  if (response->status != 200) {
-    std::cerr << "[discovery] hue bridge returned HTTP " << response->status << '\n';
-    return {};
-  }
-  const nlohmann::json lights = nlohmann::json::parse(response->body, nullptr, false);
-  if (lights.is_array()) {
-    // An error array, e.g. an unauthorized username.
-    std::cerr << "[discovery] hue: " << hueResponseError(response->body).value_or("bridge error")
-              << '\n';
-    return {};
+  const auto lights = nlohmann::json::parse(response->body, nullptr, false);
+  if (!lights.is_object()) {
+    return std::nullopt;
   }
   return hueCandidates(config, lights);
+}
+
+std::vector<DeviceRecord> discoverHueLights(const HueConfig& config) {
+  return readHueLights(config).value_or(std::vector<DeviceRecord>{});
 }
 
 HueDriver::HueDriver(HueConfig config, std::string lightId, bool color)

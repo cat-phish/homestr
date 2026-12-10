@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '@/api/client';
-import type { Device, DeviceRegistration, DiscoveredDevice } from '@/types';
+import { SpeakerRegistration } from '@/components/SpeakerRegistration';
+import type { Dashboard, Device, DiscoveredDevice } from '@/types';
 
 interface Props {
   householdId: string;
   registeredDeviceIds: Set<string>;
   onDeviceRegistered: (device: Device) => void;
+  onBridgePaired: (dashboard: Dashboard) => void;
   onClose: () => void;
 }
 
@@ -13,132 +15,138 @@ export function DeviceDiscovery({
   householdId,
   registeredDeviceIds,
   onDeviceRegistered,
+  onBridgePaired,
   onClose,
 }: Props) {
   const [discovered, setDiscovered] = useState<DiscoveredDevice[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [scanning, setScanning] = useState(false);
+  const [scanning, setScanning] = useState(true);
   const [registering, setRegistering] = useState<string | null>(null);
+  const [pairing, setPairing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [customNames, setCustomNames] = useState<Record<string, string>>({});
 
-  const handleScan = async (): Promise<void> => {
+  const handleScan = useCallback(async (): Promise<void> => {
     setScanning(true);
     setError(null);
+    setPairing(null);
+    setDiscovered([]);
     try {
-      const results = await api.discover();
-      const available = results.filter((device) => !registeredDeviceIds.has(device.id));
-      setDiscovered(available);
-      if (available.length === 0) {
-        setError('No new devices found on your network.');
-      }
+      setDiscovered(await api.discover());
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : 'Could not scan for devices');
+      setError(cause instanceof ApiError ? cause.message : 'Could not scan for devices.');
     } finally {
       setScanning(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void handleScan();
+  }, [handleScan]);
 
   const handleRegister = async (device: DiscoveredDevice): Promise<void> => {
+    const bridge = device.metadata?.driver === 'hue-bridge';
+    if (bridge && pairing !== device.id) {
+      setPairing(device.id);
+      setError(null);
+      return;
+    }
     setRegistering(device.id);
     setError(null);
     try {
-      const name = customNames[device.id] || device.name;
-      if (!name || name.trim().length === 0) {
-        setError('Please enter a device name');
-        setRegistering(null);
-        return;
+      if (bridge) {
+        onBridgePaired(await api.pairHueBridge(device.id));
+        setPairing(null);
+      } else {
+        const name = (customNames[device.id] ?? device.name).trim();
+        if (!name) {
+          setError('Please enter a device name.');
+          return;
+        }
+        const result = await api.registerDevice({ ...device, householdId, name });
+        onDeviceRegistered(await api.getDevice(result.registered));
       }
-
-      const registration: DeviceRegistration = {
-        id: device.id,
-        householdId,
-        name: name.trim(),
-        ipAddress: device.ipAddress,
-        type: device.type,
-        status: device.status || 'ONLINE',
-        attributes: device.attributes || {},
-        // Driver configuration (e.g. which Hue light) goes back unchanged.
-        ...(device.metadata !== undefined && { metadata: device.metadata }),
-      };
-
-      const result = await api.registerDevice(registration);
-      const registered = await api.getDevice(result.registered);
-      onDeviceRegistered(registered);
-
-      setDiscovered((current) => current.filter((d) => d.id !== device.id));
-      setCustomNames((current) => {
-        const updated = { ...current };
-        delete updated[device.id];
-        return updated;
-      });
+      setDiscovered((current) => current.filter((entry) => entry.id !== device.id));
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : `Could not register ${device.name}`);
+      setError(cause instanceof ApiError ? cause.message : `Could not add ${device.name}.`);
     } finally {
       setRegistering(null);
     }
   };
 
-  useEffect(() => {
-    setLoading(true);
-    void handleScan().finally(() => setLoading(false));
-  }, []);
-
+  const availableDevices = discovered.filter((device) => !registeredDeviceIds.has(device.id));
   return (
     <dialog open className="device-discovery">
       <div className="device-discovery__header">
-        <h2>Add Device</h2>
-        <button type="button" aria-label="Close" onClick={onClose}>
+        <h2>Scan for devices</h2>
+        <button type="button" aria-label="Close" onClick={onClose} disabled={registering !== null}>
           ×
         </button>
       </div>
 
+      {scanning && <p role="status">Scanning for devices…</p>}
       {error && <p role="alert">{error}</p>}
+      {!scanning && !error && availableDevices.length === 0 && <p>No new devices found.</p>}
 
-      {discovered.length === 0 && !scanning && !loading && (
-        <div className="device-discovery__empty">
-          <p>No new devices found.</p>
-          <button type="button" disabled={scanning} onClick={() => void handleScan()}>
-            {scanning ? 'Scanning…' : 'Scan Again'}
-          </button>
-        </div>
-      )}
-
-      {discovered.length > 0 && (
+      {availableDevices.length > 0 && (
         <ul className="device-discovery__list">
-          {discovered.map((device) => (
-            <li key={device.id} className="device-discovery__item">
-              <div className="device-discovery__info">
-                <label>
-                  <small className="device-discovery__label">{device.name}</small>
-                  <input
-                    type="text"
-                    placeholder="Device name"
-                    defaultValue={device.name}
-                    onChange={(e) =>
-                      setCustomNames((current) => ({ ...current, [device.id]: e.target.value }))
-                    }
-                    disabled={registering === device.id}
-                  />
-                </label>
-                <small>{device.ipAddress}</small>
-              </div>
-              <button
-                type="button"
-                disabled={registering !== null || scanning}
-                onClick={() => void handleRegister(device)}
-              >
-                {registering === device.id ? 'Adding…' : 'Add'}
-              </button>
-            </li>
-          ))}
+          {availableDevices.map((device) => {
+            const bridge = device.metadata?.driver === 'hue-bridge';
+            const awaitingButton = pairing === device.id;
+            const available = device.metadata?.canRegister !== false;
+            return (
+              <li key={device.id} className="device-discovery__item">
+                <div className="device-discovery__info">
+                  {bridge || !available ? (
+                    <strong>{device.name}</strong>
+                  ) : (
+                    <label>
+                      <small className="device-discovery__label">{device.name}</small>
+                      <input
+                        type="text"
+                        placeholder="Device name"
+                        defaultValue={device.name}
+                        maxLength={100}
+                        onChange={(event) =>
+                          setCustomNames((current) => ({
+                            ...current,
+                            [device.id]: event.target.value,
+                          }))
+                        }
+                        disabled={registering === device.id}
+                      />
+                    </label>
+                  )}
+                  <small>{device.ipAddress}</small>
+                  {!available && <small>No Echo adapter is configured for this address.</small>}
+                  {awaitingButton && (
+                    <p>Press the link button on this Hue bridge, then authorize it.</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={!available || registering !== null || scanning}
+                  onClick={() => void handleRegister(device)}
+                >
+                  {registering === device.id ? 'Adding…' : awaitingButton ? 'Authorize' : 'Add'}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
 
-      {(loading || scanning) && <p role="status">Scanning for devices…</p>}
+      <h3>Add an Echo by address</h3>
+      <SpeakerRegistration householdId={householdId} onDeviceRegistered={onDeviceRegistered} />
 
       <div className="device-discovery__footer">
-        <button type="button" onClick={onClose} disabled={scanning}>
+        <button
+          type="button"
+          onClick={() => void handleScan()}
+          disabled={scanning || registering !== null}
+        >
+          Scan again
+        </button>
+        <button type="button" onClick={onClose} disabled={registering !== null}>
           Done
         </button>
       </div>

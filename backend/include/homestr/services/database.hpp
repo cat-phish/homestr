@@ -43,7 +43,7 @@ struct DeviceRecord {
   bool powerOn = false;
   nlohmann::json attributes = nlohmann::json::object();
   // `devices.metadata`: vendor/driver configuration, e.g.
-  // {"driver":"hue","lightId":"3"}. Never holds credentials.
+  // {"driver":"hue","lightId":"3"}. A Hue bridge record also holds its private API key.
   nlohmann::json metadata = nlohmann::json::object();
 };
 
@@ -113,6 +113,9 @@ class Database {
   // state writes after a command.
   virtual bool saveDevice(const DeviceRecord& record) = 0;
 
+  // Writes a bridge and its light registrations as one transaction.
+  virtual bool saveDevices(const std::vector<DeviceRecord>& records) = 0;
+
   virtual bool deleteDevice(const std::string& deviceId) = 0;
 
   // Appends to `device_events`. Failures here must not fail the command itself.
@@ -141,6 +144,7 @@ class InMemoryDatabase : public Database {
   std::vector<DeviceRecord> listDevices(const std::string& householdId) override;
   std::optional<DeviceRecord> findDevice(const std::string& deviceId) override;
   bool saveDevice(const DeviceRecord& record) override;
+  bool saveDevices(const std::vector<DeviceRecord>& records) override;
   bool deleteDevice(const std::string& deviceId) override;
   bool recordEvent(const std::string& deviceId, const std::string& actorType,
                    const std::string& actorId, const std::string& command,

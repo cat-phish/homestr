@@ -13,6 +13,10 @@ HomeStr::HomeStr(std::unique_ptr<Database> database, Clock clock)
   deviceManager_.setStateObserver(
       [this](const nlohmann::json& before, const nlohmann::json& after) {
         const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+        if (after.value("driver", "") == "esphome" &&
+            deviceManager_.state(after.at("id").get<std::string>()) != after) {
+          return;
+        }
         publish({{"type", "device_state"}, {"device", after}});
         handleEvent({"device_state", after.at("id").get<std::string>(), after, before});
       });
@@ -45,6 +49,26 @@ bool HomeStr::start(const std::string& householdId) {
   std::cout << "[hub] household " << householdId << ": " << loaded << " device(s) loaded; "
             << rules_.size() << " rule(s) loaded\n";
   return true;
+}
+
+CommandResult HomeStr::registerEcho(DeviceRecord& record) {
+  {
+    const std::lock_guard<std::mutex> lock(rulesMutex_);
+    record.householdId = householdId_;
+  }
+  const auto result = deviceManager_.registerEcho(record);
+  if (result.ok) {
+    publishSnapshot();
+  }
+  return result;
+}
+
+CommandResult HomeStr::pairHueBridge(const std::string& bridgeId) {
+  const auto result = deviceManager_.pairHueBridge(bridgeId);
+  if (result.ok) {
+    publishSnapshot();
+  }
+  return result;
 }
 
 RenameResult HomeStr::renameDevice(const std::string& deviceId, std::string_view name,
@@ -200,6 +224,25 @@ RuleWriteResult HomeStr::setRuleEnabled(const std::string& ruleId, bool enabled)
       }
     }
     *match = std::move(updated);
+  }
+  publishSnapshot();
+  return {RuleWriteStatus::Saved};
+}
+
+RuleWriteResult HomeStr::removeRule(const std::string& ruleId) {
+  const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+  {
+    const std::lock_guard<std::mutex> lock(rulesMutex_);
+    const auto match = std::find_if(rules_.begin(), rules_.end(),
+                                    [&](const auto& rule) { return rule.id() == ruleId; });
+    if (match == rules_.end()) {
+      return {RuleWriteStatus::NotFound};
+    }
+    if (!database_->deleteRule(householdId_, ruleId)) {
+      return {RuleWriteStatus::StorageError};
+    }
+    nextRuns_.erase(ruleId);
+    rules_.erase(match);
   }
   publishSnapshot();
   return {RuleWriteStatus::Saved};

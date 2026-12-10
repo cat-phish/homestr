@@ -1,7 +1,10 @@
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -108,6 +111,20 @@ int main(int argc, char** argv) {
   homestr::App app;
   homestr::ApiController controller{hub};
   controller.registerRoutes(app);
+
+  std::jthread speakerRefresh([&hub](std::stop_token stop) {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    while (!stop.stop_requested()) {
+      try {
+        hub.devices().refreshSpeakers();
+      } catch (const std::exception& error) {
+        std::cerr << "[speaker refresh] " << error.what() << '\n';
+      }
+      wake.wait_for(lock, stop, std::chrono::seconds(3), [] { return false; });
+    }
+  });
 
   const int port = portFromEnvironment();
   std::cout << "[hub] listening on 0.0.0.0:" << port << '\n';

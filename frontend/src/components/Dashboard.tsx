@@ -6,6 +6,7 @@ import { DeviceCard } from '@/components/DeviceCard';
 import { DeviceDiscovery } from '@/components/DeviceDiscovery';
 import { RuleForm } from '@/components/RuleForm';
 import { nextRunLabel, stateTriggerLabel } from '@/utils/triggers';
+import { isSpeaker } from '@/types';
 import type { AutomationRule, Device, ServerEvent, User } from '@/types';
 
 interface Props {
@@ -24,6 +25,9 @@ export function Dashboard({ user }: Props) {
   const [loading, setLoading] = useState(true);
   const [stale, setStale] = useState(false);
   const [pendingRule, setPendingRule] = useState<string | null>(null);
+  const [pendingSpeakers, setPendingSpeakers] = useState<Set<string>>(new Set());
+  const speakerCommands = useRef(new Set<string>());
+  const liveSpeakers = useRef(new Map<string, Device>());
   const ruleBusy = useRef(false);
 
   const replaceDevice = useCallback((updated: Device): void => {
@@ -32,11 +36,12 @@ export function Dashboard({ user }: Props) {
 
   useEffect(() => {
     let cancelled = false;
+    let liveSnapshotReceived = false;
 
     api
       .getDashboard()
       .then((dashboard) => {
-        if (!cancelled) {
+        if (!cancelled && !liveSnapshotReceived) {
           setHouseholdId(dashboard.householdId);
           setDevices(dashboard.devices);
           setRules(dashboard.rules);
@@ -44,7 +49,7 @@ export function Dashboard({ user }: Props) {
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && !liveSnapshotReceived) {
           setError('Could not load the dashboard');
           setLoading(false);
         }
@@ -60,12 +65,19 @@ export function Dashboard({ user }: Props) {
           return;
         }
         if (event.type === 'snapshot') {
+          liveSnapshotReceived = true;
+          liveSpeakers.current = new Map(
+            event.payload.devices.filter(isSpeaker).map((speaker) => [speaker.id, speaker]),
+          );
           setLoading(false);
           setStale(false);
           setHouseholdId(event.payload.householdId);
           setDevices(event.payload.devices);
           setRules(event.payload.rules);
         } else if (event.type === 'device_state') {
+          if (isSpeaker(event.device)) {
+            liveSpeakers.current.set(event.device.id, event.device);
+          }
           replaceDevice(event.device);
         }
       },
@@ -86,10 +98,51 @@ export function Dashboard({ user }: Props) {
 
   const handleCommand = useCallback(
     (deviceId: string, command: string, params: Record<string, unknown> = {}): void => {
+      setError(null);
       api
         .sendCommand(deviceId, command, params)
         .then(replaceDevice)
-        .catch(() => setError(`Command ${command} failed`));
+        .catch((cause: unknown) =>
+          setError(cause instanceof ApiError ? cause.message : `Command ${command} failed`),
+        );
+    },
+    [replaceDevice],
+  );
+
+  const handleSpeakerCommand = useCallback(
+    async (
+      deviceId: string,
+      command: string,
+      params: Record<string, unknown> = {},
+    ): Promise<void> => {
+      if (speakerCommands.current.has(deviceId)) return;
+      speakerCommands.current.add(deviceId);
+      setPendingSpeakers(new Set(speakerCommands.current));
+      setError(null);
+      const beforeCommand = liveSpeakers.current.get(deviceId);
+      try {
+        const updated = await api.sendCommand(deviceId, command, params);
+        if (liveSpeakers.current.get(deviceId) === beforeCommand) {
+          replaceDevice(updated);
+        }
+      } catch (cause) {
+        setError(cause instanceof ApiError ? cause.message : `Command ${command} failed`);
+        // A rejected command can still carry a newer state or mark the speaker offline.
+        if (cause instanceof ApiError && cause.status === 409) {
+          const beforeRead = liveSpeakers.current.get(deviceId);
+          await api
+            .getDevice(deviceId)
+            .then((updated) => {
+              if (liveSpeakers.current.get(deviceId) === beforeRead) {
+                replaceDevice(updated);
+              }
+            })
+            .catch(() => {});
+        }
+      } finally {
+        speakerCommands.current.delete(deviceId);
+        setPendingSpeakers(new Set(speakerCommands.current));
+      }
     },
     [replaceDevice],
   );
@@ -106,10 +159,16 @@ export function Dashboard({ user }: Props) {
     [replaceDevice],
   );
 
-  const handleRemove = useCallback((deviceId: string): void => {
+  const handleRemove = useCallback((deviceId: string, bridge?: boolean): void => {
     api
       .unregisterDevice(deviceId)
-      .then(() => setDevices((current) => current.filter((device) => device.id !== deviceId)))
+      .then(async () => {
+        setDevices((current) => current.filter((device) => device.id !== deviceId));
+        if (bridge) {
+          const dashboard = await api.getDashboard();
+          setDevices(dashboard.devices);
+        }
+      })
       .catch((cause: unknown) =>
         setError(cause instanceof ApiError ? cause.message : 'Could not remove the device'),
       );
@@ -133,6 +192,25 @@ export function Dashboard({ user }: Props) {
       );
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : `Could not toggle routine ${rule.name}`);
+    } finally {
+      ruleBusy.current = false;
+      setPendingRule(null);
+    }
+  };
+
+  const handleDeleteRule = async (rule: AutomationRule): Promise<void> => {
+    if (ruleBusy.current || !window.confirm(`Delete routine "${rule.name}"?`)) {
+      return;
+    }
+    ruleBusy.current = true;
+    setPendingRule(rule.id);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.deleteRule(rule.id);
+      setRules((current) => current.filter((entry) => entry.id !== rule.id));
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : `Could not delete routine ${rule.name}`);
     } finally {
       ruleBusy.current = false;
       setPendingRule(null);
@@ -182,9 +260,16 @@ export function Dashboard({ user }: Props) {
   };
 
   const handleDeviceRegistered = (device: Device): void => {
-    setDevices((current) => [...current, device]);
+    setDevices((current) =>
+      current.some((entry) => entry.id === device.id) ? current : [...current, device],
+    );
+    setError(null);
     setMessage(`Device "${device.name}" registered successfully.`);
   };
+
+  const routineDevices = devices.filter(
+    (device) => device.type !== 'generic' || device.driver !== 'hue-bridge',
+  );
 
   return (
     <main className="dashboard">
@@ -199,7 +284,7 @@ export function Dashboard({ user }: Props) {
       )}
       <div className="dashboard__devices-header">
         {devices.length === 0 ? (
-          <p>No devices registered yet.</p>
+          !loading && <p>No devices registered yet.</p>
         ) : (
           <section className="dashboard__devices">
             {devices.map((device) => (
@@ -207,7 +292,12 @@ export function Dashboard({ user }: Props) {
                 key={device.id}
                 device={device}
                 stale={stale}
-                onCommand={handleCommand}
+                pending={pendingSpeakers.has(device.id)}
+                onCommand={
+                  isSpeaker(device) && device.driver === 'esphome'
+                    ? handleSpeakerCommand
+                    : handleCommand
+                }
                 {...adminActions}
               />
             ))}
@@ -220,14 +310,19 @@ export function Dashboard({ user }: Props) {
           disabled={loading || user.role !== 'admin'}
           hidden={user.role !== 'admin'}
         >
-          + Add Device
+          Scan for devices
         </button>
       </div>
 
       {discoveringDevices && householdId && (
         <DeviceDiscovery
           householdId={householdId}
-          registeredDeviceIds={new Set(devices.map((d) => d.id))}
+          registeredDeviceIds={new Set(devices.map((device) => device.id))}
+          onBridgePaired={(dashboard) => {
+            setDevices(dashboard.devices);
+            setRules(dashboard.rules);
+            setMessage('Hue bridge authorized.');
+          }}
           onDeviceRegistered={handleDeviceRegistered}
           onClose={() => setDiscoveringDevices(false)}
         />
@@ -239,7 +334,7 @@ export function Dashboard({ user }: Props) {
           {!creating && (
             <button
               type="button"
-              disabled={loading || devices.length === 0 || pendingRule !== null}
+              disabled={loading || routineDevices.length === 0 || pendingRule !== null}
               onClick={() => {
                 setCreating(true);
                 setMessage(null);
@@ -249,10 +344,10 @@ export function Dashboard({ user }: Props) {
             </button>
           )}
         </div>
-        {!loading && devices.length === 0 && <p>Add a device before creating a routine.</p>}
+        {!loading && routineDevices.length === 0 && <p>Add a device before creating a routine.</p>}
         {creating && (
           <RuleForm
-            devices={devices}
+            devices={routineDevices}
             onSaved={handleSavedRule}
             onCancel={() => setCreating(false)}
           />
@@ -295,6 +390,14 @@ export function Dashboard({ user }: Props) {
                   onClick={() => void handleToggleRule(rule)}
                 >
                   {pendingRule === rule.id ? 'Working…' : rule.enabled ? 'Disable' : 'Enable'}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${rule.name}`}
+                  disabled={pendingRule !== null}
+                  onClick={() => void handleDeleteRule(rule)}
+                >
+                  Delete
                 </button>
               </div>
             </li>

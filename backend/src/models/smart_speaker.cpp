@@ -21,8 +21,8 @@ std::string_view toString(PlaybackState state) {
   return "STOPPED";
 }
 
-SmartSpeaker::SmartSpeaker(std::string id, std::string name, std::string ipAddress)
-    : SmartDevice(std::move(id), std::move(name), std::move(ipAddress)) {}
+SmartSpeaker::SmartSpeaker(std::string id, std::string name, std::string ipAddress, bool esphome)
+    : SmartDevice(std::move(id), std::move(name), std::move(ipAddress)), esphome_(esphome) {}
 
 bool SmartSpeaker::connect() {
   if (!reachable()) {
@@ -67,6 +67,13 @@ bool SmartSpeaker::setVolume(int level) {
   return true;
 }
 
+void SmartSpeaker::applyReport(const SpeakerReport& report) {
+  connected_ = true;
+  playbackState_ = report.playback;
+  volume_ = report.volume;
+  report_ = report;
+}
+
 bool SmartSpeaker::turnOff() {
   if (!SmartDevice::turnOff()) {
     return false;
@@ -81,6 +88,16 @@ nlohmann::json SmartSpeaker::toJson() const {
   payload["volume"] = volume_;
   payload["playbackState"] = toString(playbackState_);
   payload["currentTrack"] = currentTrack_;
+  if (esphome_) {
+    payload["driver"] = "esphome";
+  }
+  if (report_) {
+    payload["muted"] = report_->muted;
+    payload["supportsPause"] = report_->supportsPause;
+    payload["supportsResume"] = report_->supportsResume;
+    payload["supportsStop"] = report_->supportsStop;
+    payload["supportsMute"] = report_->supportsMute;
+  }
   return payload;
 }
 
