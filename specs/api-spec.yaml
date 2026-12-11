@@ -40,7 +40,7 @@ paths:
       description: |
         Verifies the password against `users.password_hash` and returns a bearer
         token whose SHA-256 hash is recorded in `sessions`, expiring after 24 hours.
-        The only unauthenticated API endpoint. Passwords use Argon2id.
+        Unauthenticated, like `POST /auth/register`. Passwords use Argon2id.
       security: []
       operationId: login
       requestBody:
@@ -81,6 +81,74 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Create a member account and open a session
+      description: |
+        Open self-service sign-up. Creates a `user`-role account (never an
+        administrator) that joins the hub's household as a `member`, so it sees and
+        controls the same devices, rooms and routines but cannot register, rename,
+        remove or discover devices or manage rooms. The email is trimmed and
+        lower-cased and must be unique, ignoring case. On success the account is
+        signed in, so the response matches `POST /auth/login`. Unauthenticated.
+      security: []
+      operationId: register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  description: Display name; leading and trailing whitespace is trimmed
+                email:
+                  type: string
+                  format: email
+                  maxLength: 255
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  maxLength: 1024
+            example:
+              name: Ada Lovelace
+              email: ada@example.com
+              password: correct-horse-battery-staple
+      responses:
+        '201':
+          description: Account created and session opened
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, user]
+                properties:
+                  token:
+                    type: string
+                    description: Bearer token for the Authorization header
+                  user:
+                    $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: An account with this email already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The account could not be saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /auth/me:
     get:
       tags: [Auth]
@@ -95,6 +163,121 @@ paths:
                 $ref: '#/components/schemas/User'
         '401':
           $ref: '#/components/responses/Unauthorized'
+    patch:
+      tags: [Auth]
+      summary: Edit the current user's profile
+      description: |
+        Changes any of `name`, `email` and `newPassword`; send at least one. Changing
+        `email` or `newPassword` also requires `currentPassword`, which is checked
+        first; a wrong one is `403` (not `401`, which would end the session). The
+        email is trimmed and lower-cased, and must be unique ignoring case. Changing
+        the password revokes every session of the user, so the response carries a
+        fresh `token` for the caller, who must switch to it; other devices are
+        signed out. The seeded administrator's email is fixed (`403`) because
+        `homestr_server --set-admin-password` locates that account by it.
+      operationId: updateProfile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                email:
+                  type: string
+                  format: email
+                  maxLength: 255
+                newPassword:
+                  type: string
+                  format: password
+                  minLength: 8
+                  maxLength: 1024
+                currentPassword:
+                  type: string
+                  format: password
+                  maxLength: 1024
+      responses:
+        '200':
+          description: Profile saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    $ref: '#/components/schemas/User'
+                  token:
+                    type: string
+                    description: Present only when the password changed
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The current password is wrong, or the administrator's email was changed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Another account already uses this email
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The profile could not be saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      tags: [Auth]
+      summary: Delete the current user's account
+      description: |
+        Permanently deletes the account after re-checking its password. Its sessions
+        and household membership are removed and its WebSocket connections are
+        closed. Routines it created stay with the household, and past device
+        activity keeps its record but no longer names the user. The seeded
+        administrator cannot be deleted (`403`).
+      operationId: deleteAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+                  format: password
+                  maxLength: 1024
+      responses:
+        '204':
+          description: Account deleted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The password is wrong, or the account is the administrator
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The account could not be deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /auth/logout:
     post:
@@ -490,7 +673,9 @@ paths:
     get:
       tags: [Devices]
       summary: Read recent device activity
-      description: Returns the latest 20 audit entries for a device in the loaded household, newest first.
+      description: |
+        Returns the latest 100 audit entries for a device in the loaded household,
+        newest first. The WebUI shows the 10 newest and scrolls for the rest.
       operationId: getDeviceActivity
       responses:
         '200':

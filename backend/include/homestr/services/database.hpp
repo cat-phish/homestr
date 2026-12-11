@@ -68,6 +68,8 @@ struct UserRecord {
   User toUser() const;
 };
 
+enum class UserWriteStatus { Saved, EmailTaken, NotFound, StorageError };
+
 struct SessionRecord {
   std::string tokenHash;
   std::string userId;
@@ -114,6 +116,18 @@ class Database {
   virtual bool isConnected() const = 0;
 
   virtual std::optional<UserRecord> findUserByEmail(const std::string& email) = 0;
+
+  // Inserts the account and joins it to the household as a `member`, atomically.
+  // The email must be unique ignoring case.
+  virtual UserWriteStatus createUser(const UserRecord& user, const std::string& householdId) = 0;
+
+  // Overwrites name, email and password hash of the user with `user.id`.
+  // `revokeSessions` deletes the user's sessions in the same transaction, which a
+  // password change needs. The email must stay unique ignoring case.
+  virtual UserWriteStatus updateUser(const UserRecord& user, bool revokeSessions) = 0;
+
+  // Removes the account; its sessions and household membership go with it.
+  virtual UserWriteStatus deleteUser(const std::string& userId) = 0;
 
   virtual bool updatePasswordHash(const std::string& email, const std::string& hash) = 0;
   virtual bool saveSession(const SessionRecord& session, const std::string& verifiedHash) = 0;
@@ -185,6 +199,9 @@ class InMemoryDatabase : public Database {
   bool connect() override;
   bool isConnected() const override;
   std::optional<UserRecord> findUserByEmail(const std::string& email) override;
+  UserWriteStatus createUser(const UserRecord& user, const std::string& householdId) override;
+  UserWriteStatus updateUser(const UserRecord& user, bool revokeSessions) override;
+  UserWriteStatus deleteUser(const std::string& userId) override;
   bool updatePasswordHash(const std::string& email, const std::string& hash) override;
   bool saveSession(const SessionRecord& session, const std::string& verifiedHash) override;
   std::optional<UserRecord> findSessionUser(const std::string& tokenHash,

@@ -151,6 +151,22 @@ TEST_F(HomeStrTest, ManualRunReportsMixedResultsAndDeviceActivity) {
   EXPECT_TRUE(database_->listDeviceActivity("another-house", "light-1")->empty());
 }
 
+TEST_F(HomeStrTest, DeviceActivityKeepsTheNewest100EntriesNewestFirst) {
+  ASSERT_TRUE(hub_->devices().registerDevice(makeLightRecord()));
+  for (int i = 0; i < 120; ++i) {
+    ASSERT_TRUE(hub_->sendCommand("light-1", "setBrightness", {{"level", i % 100}}, "user-1").ok);
+  }
+
+  const auto activity = hub_->deviceActivity("light-1");
+  ASSERT_TRUE(activity.has_value());
+  ASSERT_EQ(activity->size(), 100U);
+  // Ids are the event's position in the log, so newest-first means strictly descending.
+  for (std::size_t i = 1; i < activity->size(); ++i) {
+    EXPECT_GT(std::stoul(activity->at(i - 1).at("id").get<std::string>()),
+              std::stoul(activity->at(i).at("id").get<std::string>()));
+  }
+}
+
 TEST_F(HomeStrTest, dashboardReportsHouseholdDevicesAndRules) {
   ASSERT_TRUE(hub_->devices().registerDevice(makeLightRecord()));
   ASSERT_TRUE(hub_->addRule(makeRule()));

@@ -72,6 +72,15 @@ has nothing built yet.
 - **Done** — Password verification, persisted expiring sessions, REST/WebSocket
   session enforcement, logout revocation, and administrator device guards (Step 1).
 - **Done** — Frontend session validation and return to sign-in on expiration.
+- **Done** — Self-service registration (`POST /auth/register`, Register page on
+  the sign-in screen). New accounts are `user`-role members of the hub's household:
+  they share its devices, rooms and routines but have no administrator rights.
+  Sign-up is open and unthrottled, so add an invite code or rate limit before
+  exposing the hub beyond a trusted network (see "Open items" in the domain model).
+- **Done** — Profile page (app bar → Profile): edit name, email and password and
+  delete the account (`PATCH`/`DELETE /auth/me`). Email and password changes and
+  deletion re-check the current password; a password change signs other devices
+  out. The seeded administrator keeps its email and cannot be deleted.
 - **To Do** — Admin user management screens (Step 7); household and per-device
   permissions (Step 6).
 
@@ -132,6 +141,9 @@ has nothing built yet.
 - **Done** — Deleting saved rules.
 - **Done** — Edit saved routines while keeping their enabled state and scheduled run claim.
 - **Done** — Show action results for manual runs and recent command activity on device cards.
+  Activity keeps the latest 100 entries per device in a scroll area that shows 10.
+- **Done** — A held Enter no longer re-fires buttons or resubmits forms: the WebUI
+  ignores keyboard auto-repeat on every activatable control.
 - **Done** — Preview saved manual routines with ordered commands, parameters,
   and device state from the dashboard before running.
 - **Done** — Show persistent run history for manual, scheduled, and device-state

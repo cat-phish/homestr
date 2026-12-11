@@ -25,6 +25,14 @@ export interface LoginResponse {
   user: User;
 }
 
+/** Fields of `PATCH /auth/me`; `currentPassword` is needed for email and password changes. */
+export interface ProfileChange {
+  name?: string;
+  email?: string;
+  newPassword?: string;
+  currentPassword?: string;
+}
+
 interface DeviceBase {
   id: string;
   name: string;

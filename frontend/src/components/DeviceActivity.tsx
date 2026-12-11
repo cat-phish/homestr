@@ -55,19 +55,27 @@ export function DeviceActivity({ device }: { device: Device }) {
             {loading && <p role="status">Loading activity…</p>}
             {!loading && error === null && entries.length === 0 && <p>No activity yet.</p>}
             {entries.length > 0 && (
-              <ul>
-                {entries.map((event) => {
-                  const time = new Date(event.occurredAt * 1000);
-                  return (
-                    <li key={event.id}>
-                      {commandLabel(event.command)} · {event.succeeded ? 'Succeeded' : 'Failed'} ·{' '}
-                      {actorLabel(event)}
-                      <br />
-                      <time dateTime={time.toISOString()}>{time.toLocaleString()}</time>
-                    </li>
-                  );
-                })}
-              </ul>
+              // Scrollable regions need to be focusable so keyboard users can reach older entries.
+              <div
+                className="device-activity__scroll"
+                role="region"
+                aria-label={`Activity history for ${device.name}`}
+                tabIndex={0}
+              >
+                <ul>
+                  {entries.map((event) => {
+                    const time = new Date(event.occurredAt * 1000);
+                    return (
+                      <li key={event.id}>
+                        {commandLabel(event.command)} · {event.succeeded ? 'Succeeded' : 'Failed'} ·{' '}
+                        {actorLabel(event)}
+                        <br />
+                        <time dateTime={time.toISOString()}>{time.toLocaleString()}</time>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             )}
             <button type="button" disabled={loading} onClick={() => void load()}>
               Refresh activity

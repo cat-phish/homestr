@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -23,6 +24,18 @@ std::string hex(const unsigned char* data, std::size_t size) {
   sodium_bin2hex(result.data(), result.size(), data, size);
   result.pop_back();
   return result;
+}
+
+// Random (version 4) UUID in the 36-character form `users.id` holds.
+std::string newUuid() {
+  initializeSodium();
+  std::array<unsigned char, 16> bytes{};
+  randombytes_buf(bytes.data(), bytes.size());
+  bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0F) | 0x40);
+  bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3F) | 0x80);
+  const std::string digits = hex(bytes.data(), bytes.size());
+  return digits.substr(0, 8) + '-' + digits.substr(8, 4) + '-' + digits.substr(12, 4) + '-' +
+         digits.substr(16, 4) + '-' + digits.substr(20);
 }
 
 }  // namespace
@@ -65,6 +78,100 @@ std::string AuthService::tokenHash(const std::string& token) {
   crypto_hash_sha256(hash.data(), reinterpret_cast<const unsigned char*>(token.data()),
                      token.size());
   return hex(hash.data(), hash.size());
+}
+
+std::string AuthService::normalizeEmail(const std::string& email) {
+  const auto isSpace = [](unsigned char c) { return std::isspace(c) != 0; };
+  const auto first = std::find_if_not(email.begin(), email.end(), isSpace);
+  const auto last = std::find_if_not(email.rbegin(), email.rend(), isSpace).base();
+  std::string normalized(first, std::max(first, last));
+  std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return normalized;
+}
+
+RegistrationResult AuthService::registerUser(const std::string& name, const std::string& email,
+                                             const std::string& password,
+                                             const std::string& householdId) {
+  UserRecord user;
+  user.id = newUuid();
+  user.name = name;
+  user.email = normalizeEmail(email);
+  user.passwordHash = hashPassword(password);
+  user.role = "user";
+  switch (database_.createUser(user, householdId)) {
+    case UserWriteStatus::Saved:
+      break;
+    case UserWriteStatus::EmailTaken:
+      return {RegisterStatus::EmailTaken};
+    case UserWriteStatus::NotFound:
+    case UserWriteStatus::StorageError:
+      return {RegisterStatus::StorageError};
+  }
+  // The account exists now, so a failed sign-in is a storage error the user can
+  // recover from by logging in.
+  auto session = login(user.email, password);
+  if (!session) {
+    return {RegisterStatus::StorageError};
+  }
+  return {RegisterStatus::Registered, std::move(session)};
+}
+
+ProfileResult AuthService::updateProfile(const UserRecord& user, const ProfileChange& change) {
+  UserRecord updated = user;
+  if (change.name) {
+    updated.name = *change.name;
+  }
+  if (change.email) {
+    updated.email = normalizeEmail(*change.email);
+  }
+  const bool emailChanged = updated.email != user.email;
+  if (user.role == "admin" && emailChanged) {
+    return {AccountChangeStatus::Forbidden};
+  }
+  if ((emailChanged || change.newPassword) &&
+      !verifyPassword(change.currentPassword, user.passwordHash)) {
+    return {AccountChangeStatus::WrongPassword};
+  }
+  if (change.newPassword) {
+    updated.passwordHash = hashPassword(*change.newPassword);
+  }
+  switch (database_.updateUser(updated, change.newPassword.has_value())) {
+    case UserWriteStatus::Saved:
+      break;
+    case UserWriteStatus::EmailTaken:
+      return {AccountChangeStatus::EmailTaken};
+    case UserWriteStatus::NotFound:
+    case UserWriteStatus::StorageError:
+      return {AccountChangeStatus::StorageError};
+  }
+  ProfileResult result{AccountChangeStatus::Changed, updated};
+  if (change.newPassword) {
+    // Every session was revoked with the old password; sign the caller back in.
+    if (auto session = login(updated.email, *change.newPassword)) {
+      result.token = std::move(session->token);
+    }
+  }
+  return result;
+}
+
+AccountChangeStatus AuthService::deleteAccount(const UserRecord& user,
+                                               const std::string& currentPassword) {
+  if (user.role == "admin") {
+    return AccountChangeStatus::Forbidden;
+  }
+  if (!verifyPassword(currentPassword, user.passwordHash)) {
+    return AccountChangeStatus::WrongPassword;
+  }
+  switch (database_.deleteUser(user.id)) {
+    case UserWriteStatus::Saved:
+    case UserWriteStatus::NotFound:  // already gone
+      return AccountChangeStatus::Changed;
+    case UserWriteStatus::EmailTaken:
+    case UserWriteStatus::StorageError:
+      break;
+  }
+  return AccountChangeStatus::StorageError;
 }
 
 std::optional<LoginSession> AuthService::login(const std::string& email,
