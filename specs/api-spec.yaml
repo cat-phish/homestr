@@ -855,7 +855,7 @@ paths:
       description: |
         Persists the rule and its ordered actions atomically for the loaded
         household before returning success. Failed writes leave no partial rule.
-        Validates trigger configuration for cron schedules, solar schedules, and
+        Validates trigger configuration for cron, solar and timer schedules and
         device-state triggers, and any optional rule condition. Invalid triggers
         and conditions return 400.
       operationId: createRule
@@ -1015,7 +1015,11 @@ paths:
     post:
       tags: [Rules]
       summary: Fire a rule's actions immediately
-      description: Runs an enabled manual rule and returns attempted actions in dispatch order, including actions in any follow-on rules.
+      description: >-
+        Runs an enabled manual rule and returns the actions attempted so far in
+        dispatch order, including actions in any follow-on rules. Actions that wait
+        on a `delaySeconds` are not in `actions` yet; they are counted in
+        `pendingActions` and recorded in the run history when the run ends.
       operationId: triggerRule
       responses:
         '200':
@@ -1024,7 +1028,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [fired, actions, truncated]
+                required: [fired, actions, truncated, pendingActions]
                 properties:
                   fired:
                     type: array
@@ -1038,6 +1042,10 @@ paths:
                   truncated:
                     type: boolean
                     description: The engine reached its chain limit before dispatching all actions.
+                  pendingActions:
+                    type: integer
+                    minimum: 0
+                    description: Actions still waiting for their delay.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1411,6 +1419,15 @@ components:
         params:
           type: object
           additionalProperties: true
+        delaySeconds:
+          type: integer
+          minimum: 0
+          maximum: 3600
+          default: 0
+          description: >-
+            Whole seconds to wait before running this action, counted from when
+            the previous action ran (from the start of the run for the first
+            action). Waiting actions are held in memory and lost on a hub restart.
 
     AutomationRule:
       type: object
@@ -1435,7 +1452,8 @@ components:
           readOnly: true
           description: >-
             Next scheduled occurrence in UTC. Present for schedules and null if
-            disabled or if no solar event matches within the next 366 days.
+            disabled, if no solar event matches within the next 366 days, or if a
+            `once` timer has finished.
         recentRuns:
           type: array
           maxItems: 10
@@ -1466,6 +1484,16 @@ components:
             event date in the configured timezone. Dates without the event are
             skipped. The offset is applied as elapsed minutes and the result
             is rounded to the nearest UTC minute. Missed runs are skipped.
+          * SCHEDULE with timer -- {"timer":{"mode":"interval","minutes":30}}. Neither
+            cron, solar nor timezone may be present. `mode` is `once` (run once,
+            `minutes` after the timer starts) or `interval` (run every `minutes`,
+            the first run `minutes` after the timer starts). The hub sets
+            `timer.startedAt` (UTC epoch seconds) and ignores any value sent. The
+            timer starts when the rule is created, edited with a different mode or
+            length, or enabled; `PUT /rules/{id}/enabled` with `true` restarts a
+            timer that is already enabled. A finished `once` timer has a null
+            `nextRunAt` until it is restarted. Runs happen on whole UTC minutes and
+            missed runs are skipped.
           * DEVICE_STATE -- {"deviceId":"...","attribute":"powerOn","equals":true}.
             Fires on entering the matching value. Supported attributes depend
             on the source device type. Without equals, watch attribute changes;
@@ -1503,6 +1531,22 @@ components:
               type: number
               minimum: -180
               maximum: 180
+        timer:
+          type: object
+          required: [mode, minutes]
+          properties:
+            mode:
+              type: string
+              enum: [once, interval]
+            minutes:
+              type: integer
+              minimum: 1
+              maximum: 43200
+              description: Delay (once) or period (interval) in minutes, up to 30 days.
+            startedAt:
+              type: integer
+              readOnly: true
+              description: UTC epoch seconds at which the hub started the timer.
 
     RuleCondition:
       type: object

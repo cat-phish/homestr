@@ -126,6 +126,21 @@ int main(int argc, char** argv) {
     }
   });
 
+  // Delayed routine actions need finer timing than the scheduler's one-second tick.
+  std::jthread delayedActions([&hub](std::stop_token stop) {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    while (!stop.stop_requested()) {
+      try {
+        hub.tickDeferred();
+      } catch (const std::exception& error) {
+        std::cerr << "[delayed actions] " << error.what() << '\n';
+      }
+      wake.wait_for(lock, stop, std::chrono::milliseconds(100), [] { return false; });
+    }
+  });
+
   const int port = portFromEnvironment();
   std::cout << "[hub] listening on 0.0.0.0:" << port << '\n';
   app.bindaddr("0.0.0.0").port(static_cast<std::uint16_t>(port)).multithreaded().run();

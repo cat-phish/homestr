@@ -196,6 +196,55 @@ struct ParsedSchedule {
   }
 };
 
+constexpr std::int64_t MAX_TIMER_MINUTES = 30 * 24 * 60;
+
+// A timer counts elapsed time from `startedAt` (rounded up to a whole minute),
+// so, unlike clock and solar schedules, it has no timezone or weekdays.
+struct TimerSchedule {
+  bool once;
+  std::int64_t period;  // seconds
+  std::int64_t anchor;  // UTC epoch seconds, a whole minute
+
+  explicit TimerSchedule(const nlohmann::json& trigger) {
+    const auto& timer = trigger.at("timer");
+    if (!timer.is_object() || trigger.contains("cron") || trigger.contains("solar") ||
+        trigger.contains("timezone")) {
+      throw std::invalid_argument("Invalid timer schedule");
+    }
+    const auto& mode = timer.at("mode");
+    if (!mode.is_string() || (mode != "once" && mode != "interval")) {
+      throw std::invalid_argument("Invalid timer mode");
+    }
+    once = mode == "once";
+    const auto& minutesValue = timer.at("minutes");
+    const auto& startedAt = timer.at("startedAt");
+    if (!minutesValue.is_number_integer() || !startedAt.is_number_integer() ||
+        minutesValue.get<std::int64_t>() < 1 ||
+        minutesValue.get<std::int64_t>() > MAX_TIMER_MINUTES ||
+        startedAt.get<std::int64_t>() <= 0) {
+      throw std::invalid_argument("Invalid timer length or start");
+    }
+    period = minutesValue.get<std::int64_t>() * 60;
+    anchor = (startedAt.get<std::int64_t>() + 59) / 60 * 60;
+  }
+
+  std::optional<std::int64_t> next(std::int64_t after) const {
+    const std::int64_t first = anchor + period;
+    if (after < first) {
+      return first;
+    }
+    if (once) {
+      return std::nullopt;
+    }
+    return anchor + ((after - anchor) / period + 1) * period;
+  }
+
+  bool due(std::int64_t minute) const {
+    const std::int64_t first = anchor + period;
+    return once ? minute == first : minute >= first && (minute - anchor) % period == 0;
+  }
+};
+
 }  // namespace
 
 std::int64_t Schedule::now() {
@@ -208,7 +257,35 @@ std::string Schedule::format(std::int64_t instant) {
   return date::format("%FT%TZ", date::sys_seconds{std::chrono::seconds{instant}});
 }
 
+void Schedule::stampTimer(nlohmann::json& trigger, const nlohmann::json* previous,
+                          std::int64_t now) {
+  if (!trigger.is_object() || !trigger.contains("timer") || !trigger.at("timer").is_object()) {
+    return;
+  }
+  auto& timer = trigger["timer"];
+  std::int64_t startedAt = now;
+  if (previous != nullptr && previous->is_object() && previous->contains("timer") &&
+      previous->at("timer").is_object()) {
+    const auto& old = previous->at("timer");
+    if (old.contains("mode") && old.contains("minutes") && old.contains("startedAt") &&
+        old.at("mode") == timer.value("mode", nlohmann::json{}) &&
+        old.at("minutes") == timer.value("minutes", nlohmann::json{}) &&
+        old.at("startedAt").is_number_integer()) {
+      startedAt = old.at("startedAt").get<std::int64_t>();
+    }
+  }
+  timer["startedAt"] = startedAt;
+}
+
 bool Schedule::valid(const nlohmann::json& trigger) {
+  if (trigger.contains("timer")) {
+    try {
+      static_cast<void>(TimerSchedule{trigger});
+      return true;
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
   if (trigger.contains("solar")) {
     try {
       static_cast<void>(SolarSchedule{trigger});
@@ -224,6 +301,9 @@ bool Schedule::due(const nlohmann::json& trigger, std::int64_t instant) {
   try {
     const auto minute =
         date::floor<std::chrono::minutes>(date::sys_seconds{std::chrono::seconds{instant}});
+    if (trigger.contains("timer")) {
+      return TimerSchedule{trigger}.due(minute.time_since_epoch().count() * 60);
+    }
     if (trigger.contains("solar")) {
       return SolarSchedule{trigger}.next(minute - seconds{1}, minute).has_value();
     }
@@ -243,6 +323,9 @@ bool Schedule::due(const nlohmann::json& trigger, std::int64_t instant) {
 std::optional<std::int64_t> Schedule::next(const nlohmann::json& trigger, std::int64_t after) {
   try {
     const auto instant = date::sys_seconds{seconds{after}};
+    if (trigger.contains("timer")) {
+      return TimerSchedule{trigger}.next(after);
+    }
     if (trigger.contains("solar")) {
       return SolarSchedule{trigger}.next(instant, instant + SOLAR_SEARCH_WINDOW);
     }

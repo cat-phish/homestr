@@ -14,6 +14,7 @@ import {
   conditionLabel,
   nextRunLabel,
   solarScheduleLabel,
+  timerLabel,
   stateTriggerLabel,
 } from '@/utils/triggers';
 import { isLight, isSpeaker } from '@/types';
@@ -304,6 +305,28 @@ function AccountDashboard({ user }: Props) {
       );
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : `Could not toggle routine ${rule.name}`);
+    } finally {
+      ruleBusy.current = false;
+      setPendingRule(null);
+    }
+  };
+
+  const handleRestartTimer = async (rule: AutomationRule): Promise<void> => {
+    if (ruleBusy.current) {
+      return;
+    }
+    ruleBusy.current = true;
+    setPendingRule(rule.id);
+    setError(null);
+    setMessage(null);
+    try {
+      // Enabling an enabled timer restarts it. The hub owns the start time, so
+      // read the rules back instead of guessing the new next run.
+      await api.setRuleEnabled(rule.id, true);
+      setRules((await api.getDashboard()).rules);
+      setMessage(`Timer for ${rule.name} restarted.`);
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : `Could not restart ${rule.name}`);
     } finally {
       ruleBusy.current = false;
       setPendingRule(null);
@@ -687,6 +710,7 @@ function AccountDashboard({ user }: Props) {
                 {rule.triggerType === 'SCHEDULE' && (
                   <>
                     {rule.trigger.solar && <small>{solarScheduleLabel(rule.trigger.solar)}</small>}
+                    {rule.trigger.timer && <small>{timerLabel(rule.trigger.timer)}</small>}
                     <small>{nextRunLabel(rule)}</small>
                   </>
                 )}
@@ -730,6 +754,16 @@ function AccountDashboard({ user }: Props) {
                     </button>
                   </>
                 )}
+                {rule.trigger.timer && rule.enabled && (
+                  <button
+                    type="button"
+                    aria-label={`Restart timer for ${rule.name}`}
+                    disabled={pendingRule !== null}
+                    onClick={() => void handleRestartTimer(rule)}
+                  >
+                    Restart timer
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label={`${rule.enabled ? 'Disable' : 'Enable'} ${rule.name}`}
@@ -770,6 +804,8 @@ function AccountDashboard({ user }: Props) {
                       : `${lastRun.result.actions.filter((action) => action.succeeded).length} of ${lastRun.result.actions.length} actions succeeded.`}
                     {lastRun.result.truncated &&
                       ' Some actions were skipped because the run reached its limit.'}
+                    {(lastRun.result.pendingActions ?? 0) > 0 &&
+                      ` ${lastRun.result.pendingActions} more ${lastRun.result.pendingActions === 1 ? 'action is' : 'actions are'} waiting on their delay; the result will appear in the run history.`}
                   </p>
                   {lastRun.result.actions.length > 0 && (
                     <RuleActionResults

@@ -138,6 +138,17 @@ has nothing built yet.
 - **Done** — WebUI manual routine creation with ordered actions, validation, Run,
   and enable/disable controls (Step 7).
 - **Done** — Scheduled/device-state creation forms and next-run display.
+- **Done** — Timer routines: a `SCHEDULE` trigger that runs once after a delay or
+  repeats every N minutes/hours/days (up to 30 days), alongside fixed local-time
+  and sunrise/sunset schedules. The hub starts the timer on save or enable; the
+  routine list shows its length and next run in the viewer's local time, with a
+  **Restart timer** button. No schema change: the trigger payload carries it.
+- **Done** — Timed actions: each routine action can wait 0–3,600 seconds before it
+  runs, counted from the previous action, so a routine can sequence effects (red,
+  then blue 2 s later, then back 2 s after that). The run stays `RUNNING` until
+  its last action; waiting actions are in memory and a restart drops them. Apply
+  [upgrade 005](database/upgrades/005-action-delays.sql) before starting the
+  upgraded hub against an existing MariaDB database.
 - **Done** — Deleting saved rules.
 - **Done** — Edit saved routines while keeping their enabled state and scheduled run claim.
 - **Done** — Show action results for manual runs and recent command activity on device cards.

@@ -1,4 +1,4 @@
-import type { AutomationRule, Device, RuleCondition, SolarSchedule } from '@/types';
+import type { AutomationRule, Device, RuleCondition, SolarSchedule, TimerSchedule } from '@/types';
 
 export interface TriggerProperty {
   value: string;
@@ -31,7 +31,22 @@ export function triggerProperties(device: Device | undefined): TriggerProperty[]
 
 export function nextRunLabel(rule: AutomationRule): string {
   if (!rule.enabled) {
-    return 'Schedule paused';
+    return rule.trigger.timer ? 'Timer stopped' : 'Schedule paused';
+  }
+  if (rule.trigger.timer) {
+    if (!rule.nextRunAt) {
+      return 'Timer finished';
+    }
+    // A timer is elapsed time, so show it on the viewer's own clock.
+    const next = new Date(rule.nextRunAt);
+    return Number.isNaN(next.getTime())
+      ? 'No next run available'
+      : `Next run: ${next.toLocaleString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        })}`;
   }
   if (!rule.nextRunAt) {
     return rule.trigger.solar
@@ -51,6 +66,29 @@ export function nextRunLabel(rule: AutomationRule): string {
   } catch {
     return 'No next run available';
   }
+}
+
+export const TIMER_UNITS = [
+  { value: 'minutes', label: 'minutes', minutes: 1 },
+  { value: 'hours', label: 'hours', minutes: 60 },
+  { value: 'days', label: 'days', minutes: 1440 },
+] as const;
+
+export type TimerUnit = (typeof TIMER_UNITS)[number]['value'];
+
+/** Longest timer the hub accepts: 30 days. */
+export const MAX_TIMER_MINUTES = 43_200;
+
+/** Splits a length into the largest unit that divides it evenly, for editing. */
+export function timerParts(minutes: number): { amount: number; unit: TimerUnit } {
+  const unit = [...TIMER_UNITS].reverse().find((entry) => minutes % entry.minutes === 0);
+  return { amount: minutes / (unit?.minutes ?? 1), unit: unit?.value ?? 'minutes' };
+}
+
+export function timerLabel(timer: TimerSchedule): string {
+  const { amount, unit } = timerParts(timer.minutes);
+  const length = `${amount} ${amount === 1 ? unit.slice(0, -1) : unit}`;
+  return timer.mode === 'once' ? `Once, ${length} after it starts` : `Every ${length}`;
 }
 
 export function solarScheduleLabel(solar: SolarSchedule): string {

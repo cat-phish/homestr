@@ -322,6 +322,21 @@ button:disabled {
   display: block;
 }
 
+.timer-length {
+  display: flex;
+  gap: 0.5rem;
+  max-width: 28rem;
+}
+
+.trigger-settings .timer-length input {
+  flex: 1;
+  min-width: 0;
+}
+
+.trigger-settings .timer-length select {
+  width: auto;
+}
+
 .schedule-days {
   display: flex;
   flex-wrap: wrap;

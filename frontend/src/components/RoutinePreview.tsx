@@ -1,4 +1,5 @@
 import type { AutomationRule, Device } from '@/types';
+import { delayLabel } from '@/utils/actionDelay';
 import { commandLabel } from '@/utils/commandLabel';
 
 interface Props {
@@ -27,6 +28,9 @@ export function RoutinePreview({ rule, devices, stale }: Props) {
                   {commandLabel(name)}: {typeof value === 'string' ? value : JSON.stringify(value)}
                 </span>
               ))}
+              {delayLabel(action.delaySeconds, index === 0) !== null && (
+                <span> · {delayLabel(action.delaySeconds, index === 0)}</span>
+              )}
               <div>
                 {device ? (
                   <>
