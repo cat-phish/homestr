@@ -24,19 +24,20 @@ struct RuleAction {
   nlohmann::json params = nlohmann::json::object();
 };
 
-// An event offered to evaluate(): either a clock tick or a device state change.
+// An event offered to evaluate().
 struct TriggerEvent {
-  std::string kind;  // "schedule" | "device_state"
+  std::string kind;  // "schedule" | "device_state" | "manual"
   std::string deviceId;
   nlohmann::json data = nlohmann::json::object();
   nlohmann::json previousState = nlohmann::json::object();
+  std::int64_t parentRunId = 0;
 };
 
 // `AutomationRule` from the class diagram.
 class AutomationRule {
  public:
   AutomationRule(std::string id, std::string name, TriggerType triggerType,
-                 nlohmann::json triggerPayload);
+                 nlohmann::json triggerPayload, nlohmann::json condition = nullptr);
 
   const std::string& id() const noexcept { return id_; }
 
@@ -47,6 +48,8 @@ class AutomationRule {
   TriggerType triggerType() const noexcept { return triggerType_; }
 
   const nlohmann::json& triggerPayload() const noexcept { return triggerPayload_; }
+
+  const nlohmann::json& condition() const noexcept { return condition_; }
 
   const std::vector<RuleAction>& actions() const noexcept { return actions_; }
 
@@ -75,6 +78,7 @@ class AutomationRule {
   bool enabled_ = true;
   TriggerType triggerType_;
   nlohmann::json triggerPayload_;
+  nlohmann::json condition_;
   std::vector<RuleAction> actions_;
   std::optional<std::int64_t> lastFiredAt_;
 };

@@ -5,7 +5,11 @@ import type {
   DeviceActivity,
   DeviceRegistration,
   DiscoveredDevice,
+  LightGroup,
+  LightGroupOutcome,
+  LightTimer,
   LoginResponse,
+  RoomLayout,
   RuleRun,
   User,
 } from '@/types';
@@ -97,6 +101,33 @@ export const api = {
 
   getDashboard: (): Promise<Dashboard> => request<Dashboard>('/dashboard'),
 
+  createRoom: (name: string, floor: string): Promise<RoomLayout> =>
+    request<RoomLayout>('/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ name, floor }),
+    }),
+
+  updateRoom: (id: string, name: string, floor: string): Promise<RoomLayout> =>
+    request<RoomLayout>(`/rooms/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name, floor }),
+    }),
+
+  deleteRoom: (id: string): Promise<RoomLayout> =>
+    request<RoomLayout>(`/rooms/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  assignDeviceRoom: (deviceId: string, roomId: string | null): Promise<RoomLayout> =>
+    request<RoomLayout>(`/devices/${encodeURIComponent(deviceId)}/room`, {
+      method: 'PUT',
+      body: JSON.stringify({ roomId }),
+    }),
+
+  turnOffLightGroup: (group: LightGroup): Promise<{ results: LightGroupOutcome[] }> =>
+    request('/light-groups/off', {
+      method: 'POST',
+      body: JSON.stringify(group),
+    }),
+
   async listDevices(): Promise<Device[]> {
     const { devices } = await request<{ devices: Device[] }>('/devices');
     return devices;
@@ -104,6 +135,18 @@ export const api = {
 
   getDevice: (deviceId: string): Promise<Device> =>
     request<Device>(`/devices/${encodeURIComponent(deviceId)}`),
+
+  createLightTimer: (deviceId: string, durationSeconds: number): Promise<LightTimer> =>
+    request<LightTimer>(`/devices/${encodeURIComponent(deviceId)}/timer`, {
+      method: 'POST',
+      body: JSON.stringify({ durationSeconds }),
+    }),
+
+  cancelLightTimer: (deviceId: string, timerId: string): Promise<LightTimer> =>
+    request<LightTimer>(
+      `/devices/${encodeURIComponent(deviceId)}/timer/${encodeURIComponent(timerId)}/cancel`,
+      { method: 'POST' },
+    ),
 
   async getDeviceActivity(deviceId: string): Promise<DeviceActivity[]> {
     const { events } = await request<{ events: DeviceActivity[] }>(
@@ -167,7 +210,7 @@ export const api = {
 
   updateRule: (
     ruleId: string,
-    definition: Pick<AutomationRule, 'name' | 'triggerType' | 'trigger' | 'actions'>,
+    definition: Pick<AutomationRule, 'name' | 'triggerType' | 'trigger' | 'condition' | 'actions'>,
   ): Promise<AutomationRule> =>
     request<AutomationRule>(`/rules/${encodeURIComponent(ruleId)}`, {
       method: 'PUT',

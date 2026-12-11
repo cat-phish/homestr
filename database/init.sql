@@ -61,11 +61,21 @@ CREATE TABLE IF NOT EXISTS sessions (
 -- Device hierarchy
 -- ---------------------------------------------------------------------------
 
+CREATE TABLE IF NOT EXISTS rooms (
+    id           VARCHAR(36)  NOT NULL PRIMARY KEY,
+    household_id VARCHAR(36)  NOT NULL,
+    name         VARCHAR(100) NOT NULL,
+    floor        VARCHAR(100) NULL,
+    CONSTRAINT fk_rooms_household FOREIGN KEY (household_id)
+        REFERENCES households (id) ON DELETE CASCADE
+) ENGINE = InnoDB;
+
 -- `SmartDevice` base table. Subclass attributes live in device_light /
 -- device_speaker (class-table inheritance), keyed 1:1 on devices.id.
 CREATE TABLE IF NOT EXISTS devices (
     id           VARCHAR(36)  NOT NULL PRIMARY KEY,
     household_id VARCHAR(36)  NULL,  -- NULL = discovered but not yet registered
+    room_id      VARCHAR(36)  NULL,
     name         VARCHAR(100) NOT NULL,
     ip_address   VARCHAR(45)  NOT NULL,  -- 45 chars fits IPv6 + IPv4-mapped form
     mac_address  VARCHAR(17)  NULL,
@@ -79,6 +89,8 @@ CREATE TABLE IF NOT EXISTS devices (
                               ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT fk_devices_household FOREIGN KEY (household_id)
         REFERENCES households (id) ON DELETE SET NULL,
+    CONSTRAINT fk_devices_room FOREIGN KEY (room_id)
+        REFERENCES rooms (id) ON DELETE SET NULL,
     CONSTRAINT uq_devices_mac UNIQUE (mac_address),
     INDEX idx_devices_household (household_id),
     INDEX idx_devices_status (status)
@@ -120,7 +132,8 @@ CREATE TABLE IF NOT EXISTS automation_rules (
     name            VARCHAR(100) NOT NULL,
     enabled         BOOLEAN      NOT NULL DEFAULT TRUE,
     trigger_type    ENUM('SCHEDULE', 'DEVICE_STATE', 'MANUAL') NOT NULL,
-    trigger_payload JSON         NOT NULL,  -- e.g. {"cron":"0 22 * * *"}
+    trigger_payload JSON         NOT NULL,  -- clock, solar, device-state, or manual settings
+    condition_payload JSON       NULL,      -- source ID survives device removal
     last_fired_at   TIMESTAMP    NULL,  -- durable scheduled-minute claim (UTC instant)
     created_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -145,6 +158,43 @@ CREATE TABLE IF NOT EXISTS automation_actions (
     CONSTRAINT fk_actions_device FOREIGN KEY (device_id)
         REFERENCES devices (id) ON DELETE CASCADE,
     CONSTRAINT uq_actions_order UNIQUE (rule_id, sequence_no)
+) ENGINE = InnoDB;
+
+-- Existing databases reach this definition through upgrades 001 and 003.
+CREATE TABLE IF NOT EXISTS automation_runs (
+    id              BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    household_id    VARCHAR(36)  NOT NULL,
+    rule_id         VARCHAR(36)  NOT NULL,
+    parent_run_id   BIGINT       NULL,  -- preserve the ID if the parent routine is deleted
+    trigger_type    ENUM('SCHEDULE', 'DEVICE_STATE', 'MANUAL') NOT NULL,
+    trigger_payload JSON         NOT NULL,
+    started_at      BIGINT       NOT NULL,  -- UTC epoch seconds
+    status          ENUM('RUNNING', 'SUCCEEDED', 'FAILED', 'TRUNCATED', 'INCOMPLETE', 'SKIPPED') NOT NULL,
+    actions         JSON         NOT NULL,
+    skip_reason     VARCHAR(255) NULL,
+    CONSTRAINT fk_runs_household FOREIGN KEY (household_id)
+        REFERENCES households (id) ON DELETE CASCADE,
+    CONSTRAINT fk_runs_rule FOREIGN KEY (rule_id)
+        REFERENCES automation_rules (id) ON DELETE CASCADE,
+    INDEX idx_runs_recent (household_id, rule_id, id),
+    INDEX idx_runs_status (household_id, status)
+) ENGINE = InnoDB;
+
+-- Latest one-shot light timer and outcome per device.
+CREATE TABLE IF NOT EXISTS light_timers (
+    device_id    VARCHAR(36) NOT NULL PRIMARY KEY,
+    household_id VARCHAR(36) NOT NULL,
+    id           CHAR(32)    NOT NULL,
+    creator_id   VARCHAR(36) NOT NULL,  -- retained if the creator is removed
+    deadline     BIGINT      NOT NULL,  -- UTC epoch seconds
+    status       ENUM('PENDING', 'CLAIMED', 'CANCELLED', 'SUCCEEDED', 'FAILED',
+                      'MISSED', 'UNKNOWN') NOT NULL DEFAULT 'PENDING',
+    CONSTRAINT fk_light_timers_device FOREIGN KEY (device_id)
+        REFERENCES devices (id) ON DELETE CASCADE,
+    CONSTRAINT fk_light_timers_household FOREIGN KEY (household_id)
+        REFERENCES households (id) ON DELETE CASCADE,
+    CONSTRAINT uq_light_timers_id UNIQUE (id),
+    INDEX idx_light_timers_due (household_id, status, deadline)
 ) ENGINE = InnoDB;
 
 -- Append-only audit trail of dispatched commands and state changes.

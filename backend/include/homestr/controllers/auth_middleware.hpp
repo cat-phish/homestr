@@ -50,10 +50,15 @@ struct AuthMiddleware {
     if (!ctx.user) {
       code = 401;
     } else if (ctx.user->role != "admin" &&
-               ((request.url == "/api/v1/devices" && request.method == crow::HTTPMethod::POST) ||
+               ((request.url == "/api/v1/rooms" && request.method == crow::HTTPMethod::POST) ||
+                (request.url.starts_with("/api/v1/rooms/") &&
+                 (request.method == crow::HTTPMethod::PATCH ||
+                  request.method == crow::HTTPMethod::DELETE)) ||
+                (request.url == "/api/v1/devices" && request.method == crow::HTTPMethod::POST) ||
                 request.url == "/api/v1/devices/discover" ||
                 (request.url.starts_with("/api/v1/devices/") &&
                  ((request.method == crow::HTTPMethod::POST && request.url.ends_with("/pair")) ||
+                  (request.method == crow::HTTPMethod::PUT && request.url.ends_with("/room")) ||
                   request.method == crow::HTTPMethod::DELETE ||
                   request.method == crow::HTTPMethod::PATCH)))) {
       code = 403;

@@ -1,10 +1,17 @@
 import { useRef, useState } from 'react';
 
 import { api, ApiError } from '@/api/client';
-import type { AutomationRule, Device, RuleAction, TriggerType } from '@/types';
+import type {
+  AutomationRule,
+  Device,
+  RuleAction,
+  RuleCondition,
+  SolarSchedule,
+  TriggerType,
+} from '@/types';
 import { commandLabel } from '@/utils/commandLabel';
 import { createId } from '@/utils/id';
-import { triggerProperties } from '@/utils/triggers';
+import { triggerProperties, type TriggerProperty } from '@/utils/triggers';
 
 interface RuleFormProps {
   devices: Device[];
@@ -64,6 +71,187 @@ function draftValue(value: unknown, fallback: string): string {
     : fallback;
 }
 
+interface ComparisonDraft {
+  deviceId: string;
+  attribute: string;
+  value: string;
+  anyValue: boolean;
+}
+
+function selectedProperty(draft: ComparisonDraft, devices: Device[]): TriggerProperty | undefined {
+  const device = devices.find((entry) => entry.id === draft.deviceId);
+  return device && triggerProperties(device).find((property) => property.value === draft.attribute);
+}
+
+const defaultValues: Record<TriggerProperty['kind'], string> = {
+  boolean: 'true',
+  number: '50',
+  color: '#ffffff',
+  playback: 'PLAYING',
+  status: 'ONLINE',
+};
+
+function comparisonDraft(
+  comparison: Record<string, unknown> | RuleCondition | null | undefined,
+  devices: Device[],
+  allowsAny = false,
+): ComparisonDraft {
+  const draft = {
+    deviceId: draftValue(comparison?.deviceId, ''),
+    attribute: draftValue(comparison?.attribute, allowsAny && comparison ? '' : 'powerOn'),
+    value: '',
+    anyValue: allowsAny && comparison !== undefined && comparison?.equals === undefined,
+  };
+  const property = selectedProperty(draft, devices);
+  draft.value = draftValue(comparison?.equals, defaultValues[property?.kind ?? 'boolean']);
+  return draft;
+}
+
+function comparisonValue(
+  property: TriggerProperty,
+  value: string,
+): { equals: RuleCondition['equals'] } | { error: string } {
+  if (property.kind === 'boolean') {
+    return { equals: value === 'true' };
+  }
+  if (property.kind === 'number') {
+    const number = Number(value);
+    return value.trim() !== '' && Number.isInteger(number) && number >= 0 && number <= 100
+      ? { equals: number }
+      : { error: 'The condition must be a whole number from 0 to 100.' };
+  }
+  if (property.kind === 'color' && !/^#[0-9a-f]{6}$/i.test(value)) {
+    return { error: 'Choose a valid condition color.' };
+  }
+  return { equals: value };
+}
+
+interface ComparisonFieldsProps {
+  mode: 'trigger' | 'condition';
+  devices: Device[];
+  draft: ComparisonDraft;
+  onChange: (draft: ComparisonDraft) => void;
+}
+
+function ComparisonFields({ mode, devices, draft, onChange }: ComparisonFieldsProps) {
+  const { deviceId, attribute, value, anyValue } = draft;
+  const allowsAny = mode === 'trigger';
+  const source = devices.find((device) => device.id === deviceId);
+  const properties = triggerProperties(source);
+  const property = selectedProperty(draft, devices);
+  const choices =
+    property?.kind === 'boolean'
+      ? attribute === 'connected'
+        ? { true: 'Connected', false: 'Disconnected' }
+        : { true: 'On', false: 'Off' }
+      : property?.kind === 'playback'
+        ? { PLAYING: 'Playing', PAUSED: 'Paused', STOPPED: 'Stopped' }
+        : property?.kind === 'status'
+          ? { ONLINE: 'Online', OFFLINE: 'Offline', ERROR: 'Error' }
+          : undefined;
+  const valueId = `${mode}-value`;
+  return (
+    <div className="trigger-settings">
+      <div>
+        <label htmlFor={`${mode}-device`}>
+          {allowsAny ? 'Trigger device' : 'Condition device'}
+        </label>
+        <select
+          id={`${mode}-device`}
+          value={deviceId}
+          required
+          onChange={(event) =>
+            onChange({
+              deviceId: event.target.value,
+              attribute: 'powerOn',
+              value: 'true',
+              anyValue: false,
+            })
+          }
+        >
+          <option value="">Select a device</option>
+          {deviceId && source === undefined && (
+            <option value={deviceId} disabled>
+              Missing device ({deviceId})
+            </option>
+          )}
+          {devices.map((device) => (
+            <option key={device.id} value={device.id}>
+              {device.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label htmlFor={`${mode}-property`}>{allowsAny ? 'Property' : 'Condition property'}</label>
+        <select
+          id={`${mode}-property`}
+          disabled={source === undefined}
+          value={attribute}
+          onChange={(event) => {
+            const selected = properties.find((entry) => entry.value === event.target.value);
+            onChange({
+              ...draft,
+              attribute: event.target.value,
+              value: defaultValues[selected?.kind ?? 'boolean'],
+            });
+          }}
+        >
+          {allowsAny && <option value="">Any property</option>}
+          {properties.map((entry) => (
+            <option key={entry.value} value={entry.value}>
+              {entry.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {property !== undefined && (
+        <div>
+          {allowsAny && (
+            <label>
+              <input
+                type="checkbox"
+                checked={anyValue}
+                onChange={(event) => onChange({ ...draft, anyValue: event.target.checked })}
+              />
+              Any change
+            </label>
+          )}
+          {!anyValue && (
+            <>
+              <label htmlFor={valueId}>{allowsAny ? 'Becomes' : 'Equals'}</label>
+              {choices ? (
+                <select
+                  id={valueId}
+                  value={value}
+                  onChange={(event) => onChange({ ...draft, value: event.target.value })}
+                >
+                  {Object.entries(choices).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id={valueId}
+                  type={property.kind === 'color' ? 'color' : 'number'}
+                  min={0}
+                  max={100}
+                  step={1}
+                  required
+                  value={value}
+                  onChange={(event) => onChange({ ...draft, value: event.target.value })}
+                />
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
   const existingCron = typeof rule?.trigger.cron === 'string' ? rule.trigger.cron.trim() : '';
   const simpleSchedule = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(\*|[0-6](?:,[0-6])*)$/.exec(
@@ -71,13 +259,19 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
   );
   const [name, setName] = useState(rule?.name ?? '');
   const [triggerType, setTriggerType] = useState<TriggerType>(rule?.triggerType ?? 'MANUAL');
+  const solar = rule?.triggerType === 'SCHEDULE' ? rule.trigger.solar : undefined;
+  const [useSolar, setUseSolar] = useState(solar !== undefined);
+  const [solarEvent, setSolarEvent] = useState<SolarSchedule['event']>(solar?.event ?? 'sunset');
+  const [offsetMinutes, setOffsetMinutes] = useState(draftValue(solar?.offsetMinutes, '0'));
+  const [latitude, setLatitude] = useState(draftValue(solar?.latitude, ''));
+  const [longitude, setLongitude] = useState(draftValue(solar?.longitude, ''));
   const [time, setTime] = useState(
     simpleSchedule
       ? `${simpleSchedule[2]!.padStart(2, '0')}:${simpleSchedule[1]!.padStart(2, '0')}`
       : '22:00',
   );
   const [cron, setCron] = useState(existingCron);
-  const useCron = existingCron !== '' && simpleSchedule === null;
+  const useCron = !useSolar && existingCron !== '' && simpleSchedule === null;
   const [timezone, setTimezone] = useState(() => {
     if (rule?.triggerType === 'SCHEDULE') {
       return typeof rule.trigger.timezone === 'string' ? rule.trigger.timezone : 'UTC';
@@ -85,38 +279,16 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   });
   const [days, setDays] = useState(
-    simpleSchedule?.[3] && simpleSchedule[3] !== '*'
-      ? [...new Set(simpleSchedule[3].split(',').map(Number))]
-      : [0, 1, 2, 3, 4, 5, 6],
+    solar?.weekdays ??
+      (simpleSchedule?.[3] && simpleSchedule[3] !== '*'
+        ? [...new Set(simpleSchedule[3].split(',').map(Number))]
+        : [0, 1, 2, 3, 4, 5, 6]),
   );
-  const [sourceId, setSourceId] = useState(draftValue(rule?.trigger.deviceId, ''));
-  const [attribute, setAttribute] = useState(
-    draftValue(rule?.trigger.attribute, rule?.triggerType === 'DEVICE_STATE' ? '' : 'powerOn'),
+  const [stateTrigger, setStateTrigger] = useState(() =>
+    comparisonDraft(rule?.triggerType === 'DEVICE_STATE' ? rule.trigger : undefined, devices, true),
   );
-  const [condition, setCondition] = useState(() => {
-    if (rule?.trigger.equals !== undefined) {
-      return draftValue(rule.trigger.equals, '');
-    }
-    switch (rule?.trigger.attribute) {
-      case 'status':
-        return 'ONLINE';
-      case 'playbackState':
-        return 'PLAYING';
-      case 'brightness':
-      case 'volume':
-        return '50';
-      case 'color':
-        return '#ffffff';
-      default:
-        return 'true';
-    }
-  });
-  const [anyValue, setAnyValue] = useState(
-    rule?.triggerType === 'DEVICE_STATE' && !Object.hasOwn(rule.trigger, 'equals'),
-  );
-  const source = devices.find((device) => device.id === sourceId);
-  const properties = triggerProperties(source);
-  const property = properties.find((entry) => entry.value === attribute);
+  const [conditional, setConditional] = useState(Boolean(rule?.condition));
+  const [condition, setCondition] = useState(() => comparisonDraft(rule?.condition, devices));
   const [actions, setActions] = useState<DraftAction[]>(() =>
     rule
       ? rule.actions.map((action) => ({
@@ -166,9 +338,10 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
       setError('Enter a routine name of 1 to 100 characters.');
       return;
     }
-    let trigger = rule?.triggerType === triggerType ? { ...rule.trigger } : {};
+    const trigger: AutomationRule['trigger'] =
+      rule?.triggerType === triggerType ? { ...rule.trigger } : {};
     if (triggerType === 'SCHEDULE') {
-      if (!useCron && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      if (!useSolar && !useCron && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
         setError('Choose a valid time.');
         return;
       }
@@ -186,49 +359,79 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
         setError('Select at least one day.');
         return;
       }
-      const [hour, minute] = time.split(':');
-      trigger = {
-        ...trigger,
-        cron: useCron
+      trigger.timezone = timezone.trim();
+      if (useSolar) {
+        const lat = Number(latitude);
+        const lon = Number(longitude);
+        const offset = Number(offsetMinutes);
+        if (
+          latitude === '' ||
+          longitude === '' ||
+          !(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180)
+        ) {
+          setError('Enter a latitude from -90 to 90 and a longitude from -180 to 180.');
+          return;
+        }
+        if (offsetMinutes === '' || !Number.isInteger(offset) || Math.abs(offset) > 1440) {
+          setError('Enter an offset of -1440 to 1440 whole minutes.');
+          return;
+        }
+        delete trigger.cron;
+        trigger.solar = {
+          event: solarEvent,
+          offsetMinutes: offset,
+          weekdays: [...days].sort(),
+          latitude: lat,
+          longitude: lon,
+        };
+      } else {
+        delete trigger.solar;
+        const [hour, minute] = time.split(':');
+        trigger.cron = useCron
           ? cron.trim()
-          : `${Number(minute)} ${Number(hour)} * * ${days.length === 7 ? '*' : [...days].sort().join(',')}`,
-        timezone: timezone.trim(),
-      };
+          : `${Number(minute)} ${Number(hour)} * * ${days.length === 7 ? '*' : [...days].sort().join(',')}`;
+      }
     } else if (triggerType === 'DEVICE_STATE') {
-      if (source === undefined || (attribute !== '' && property === undefined)) {
+      const property = selectedProperty(stateTrigger, devices);
+      if (
+        !devices.some((device) => device.id === stateTrigger.deviceId) ||
+        (stateTrigger.attribute !== '' && property === undefined)
+      ) {
         setError('Select a trigger device and property.');
         return;
       }
-      trigger.deviceId = sourceId;
+      trigger.deviceId = stateTrigger.deviceId;
       delete trigger.attribute;
       delete trigger.equals;
       if (property !== undefined) {
-        trigger.attribute = attribute;
-        if (!anyValue) {
-          let equals: string | number | boolean = condition;
-          if (property.kind === 'boolean') {
-            equals = condition === 'true';
-          }
-          if (property.kind === 'number') {
-            const number = Number(condition);
-            if (
-              condition.trim() === '' ||
-              !Number.isInteger(number) ||
-              number < 0 ||
-              number > 100
-            ) {
-              setError('The condition must be a whole number from 0 to 100.');
-              return;
-            }
-            equals = number;
-          }
-          if (property.kind === 'color' && !/^#[0-9a-f]{6}$/i.test(condition)) {
-            setError('Choose a valid condition color.');
+        trigger.attribute = property.value;
+        if (!stateTrigger.anyValue) {
+          const comparison = comparisonValue(property, stateTrigger.value);
+          if ('error' in comparison) {
+            setError(comparison.error);
             return;
           }
-          trigger.equals = equals;
+          trigger.equals = comparison.equals;
         }
       }
+    }
+    let savedCondition: RuleCondition | undefined;
+    if (triggerType !== 'MANUAL' && conditional) {
+      const property = selectedProperty(condition, devices);
+      if (property === undefined) {
+        setError('Select a condition device and property.');
+        return;
+      }
+      const comparison = comparisonValue(property, condition.value);
+      if ('error' in comparison) {
+        setError(comparison.error);
+        return;
+      }
+      savedCondition = {
+        deviceId: condition.deviceId,
+        attribute: property.value,
+        equals: comparison.equals,
+      };
     }
     const validated: RuleAction[] = [];
     for (const [index, action] of actions.entries()) {
@@ -273,7 +476,13 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
     saving.current = true;
     setPending(true);
     try {
-      const definition = { name: trimmedName, triggerType, trigger, actions: validated };
+      const definition = {
+        name: trimmedName,
+        triggerType,
+        trigger,
+        actions: validated,
+        ...(savedCondition && { condition: savedCondition }),
+      };
       const saved = rule
         ? await api.updateRule(rule.id, definition)
         : await api.createRule({
@@ -329,7 +538,80 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
           </select>
           {triggerType === 'SCHEDULE' && (
             <div className="trigger-settings">
-              {useCron ? (
+              <div>
+                <label htmlFor="schedule-type">Schedule type</label>
+                <select
+                  id="schedule-type"
+                  value={useSolar ? 'solar' : 'clock'}
+                  onChange={(event) => setUseSolar(event.target.value === 'solar')}
+                >
+                  <option value="clock">Fixed time</option>
+                  <option value="solar">Sunrise or sunset</option>
+                </select>
+              </div>
+              {useSolar ? (
+                <>
+                  <div>
+                    <label htmlFor="solar-event">Solar event</label>
+                    <select
+                      id="solar-event"
+                      value={solarEvent}
+                      onChange={(event) =>
+                        setSolarEvent(event.target.value as SolarSchedule['event'])
+                      }
+                    >
+                      <option value="sunrise">Sunrise</option>
+                      <option value="sunset">Sunset</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="solar-offset">Offset (minutes)</label>
+                    <input
+                      id="solar-offset"
+                      type="number"
+                      min={-1440}
+                      max={1440}
+                      required
+                      value={offsetMinutes}
+                      onChange={(event) => setOffsetMinutes(event.target.value)}
+                      aria-describedby="solar-offset-help"
+                    />
+                    <small id="solar-offset-help">
+                      Use a negative number to run before the event.
+                    </small>
+                  </div>
+                  <div>
+                    <label htmlFor="solar-latitude">Latitude</label>
+                    <input
+                      id="solar-latitude"
+                      type="number"
+                      min={-90}
+                      max={90}
+                      step="any"
+                      required
+                      value={latitude}
+                      onChange={(event) => setLatitude(event.target.value)}
+                      aria-describedby="solar-latitude-help"
+                    />
+                    <small id="solar-latitude-help">Positive values are north.</small>
+                  </div>
+                  <div>
+                    <label htmlFor="solar-longitude">Longitude</label>
+                    <input
+                      id="solar-longitude"
+                      type="number"
+                      min={-180}
+                      max={180}
+                      step="any"
+                      required
+                      value={longitude}
+                      onChange={(event) => setLongitude(event.target.value)}
+                      aria-describedby="solar-longitude-help"
+                    />
+                    <small id="solar-longitude-help">Positive values are east.</small>
+                  </div>
+                </>
+              ) : useCron ? (
                 <div>
                   <label htmlFor="schedule-cron">Cron schedule</label>
                   <input
@@ -364,7 +646,7 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
               </div>
               {!useCron && (
                 <fieldset className="schedule-days">
-                  <legend>Days</legend>
+                  <legend>{useSolar ? 'Days of the solar event' : 'Days'}</legend>
                   {[
                     'Sunday',
                     'Monday',
@@ -394,119 +676,30 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
             </div>
           )}
           {triggerType === 'DEVICE_STATE' && (
+            <ComparisonFields
+              mode="trigger"
+              devices={devices}
+              draft={stateTrigger}
+              onChange={setStateTrigger}
+            />
+          )}
+          {triggerType !== 'MANUAL' && (
             <div className="trigger-settings">
-              <div>
-                <label htmlFor="trigger-device">Trigger device</label>
-                <select
-                  id="trigger-device"
-                  value={sourceId}
-                  required
-                  onChange={(event) => {
-                    setSourceId(event.target.value);
-                    setAttribute('powerOn');
-                    setCondition('true');
-                    setAnyValue(false);
-                  }}
-                >
-                  <option value="">Select a device</option>
-                  {devices.map((device) => (
-                    <option key={device.id} value={device.id}>
-                      {device.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="trigger-property">Property</label>
-                <select
-                  id="trigger-property"
-                  disabled={source === undefined}
-                  value={attribute}
-                  onChange={(event) => {
-                    const selected = properties.find((entry) => entry.value === event.target.value);
-                    setAttribute(event.target.value);
-                    setCondition(
-                      selected?.kind === 'number'
-                        ? '50'
-                        : selected?.kind === 'color'
-                          ? '#ffffff'
-                          : selected?.kind === 'playback'
-                            ? 'PLAYING'
-                            : selected?.kind === 'status'
-                              ? 'ONLINE'
-                              : 'true',
-                    );
-                  }}
-                >
-                  <option value="">Any property</option>
-                  {properties.map((entry) => (
-                    <option key={entry.value} value={entry.value}>
-                      {entry.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {property !== undefined && (
-                <div>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={anyValue}
-                      onChange={(event) => setAnyValue(event.target.checked)}
-                    />
-                    Any change
-                  </label>
-                  {!anyValue && (
-                    <>
-                      <label htmlFor="trigger-condition">Becomes</label>
-                      {property?.kind === 'boolean' ? (
-                        <select
-                          id="trigger-condition"
-                          value={condition}
-                          onChange={(event) => setCondition(event.target.value)}
-                        >
-                          <option value="true">
-                            {attribute === 'connected' ? 'Connected' : 'On'}
-                          </option>
-                          <option value="false">
-                            {attribute === 'connected' ? 'Disconnected' : 'Off'}
-                          </option>
-                        </select>
-                      ) : property?.kind === 'playback' || property?.kind === 'status' ? (
-                        <select
-                          id="trigger-condition"
-                          value={condition}
-                          onChange={(event) => setCondition(event.target.value)}
-                        >
-                          {property.kind === 'playback' ? (
-                            <>
-                              <option value="PLAYING">Playing</option>
-                              <option value="PAUSED">Paused</option>
-                              <option value="STOPPED">Stopped</option>
-                            </>
-                          ) : (
-                            <>
-                              <option value="ONLINE">Online</option>
-                              <option value="OFFLINE">Offline</option>
-                              <option value="ERROR">Error</option>
-                            </>
-                          )}
-                        </select>
-                      ) : (
-                        <input
-                          id="trigger-condition"
-                          type={property?.kind === 'color' ? 'color' : 'number'}
-                          min={0}
-                          max={100}
-                          step={1}
-                          required
-                          value={condition}
-                          onChange={(event) => setCondition(event.target.value)}
-                        />
-                      )}
-                    </>
-                  )}
-                </div>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={conditional}
+                  onChange={(event) => setConditional(event.target.checked)}
+                />
+                Only run if
+              </label>
+              {conditional && (
+                <ComparisonFields
+                  mode="condition"
+                  devices={devices}
+                  draft={condition}
+                  onChange={setCondition}
+                />
               )}
             </div>
           )}

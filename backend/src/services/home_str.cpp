@@ -1,25 +1,111 @@
 #include "homestr/services/home_str.hpp"
 
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <regex>
 #include <unordered_set>
 #include <utility>
 
+#include <sodium.h>
+
 namespace homestr {
+namespace {
+
+std::optional<std::string> randomId() {
+  if (sodium_init() < 0) {
+    return std::nullopt;
+  }
+  std::array<unsigned char, 16> bytes{};
+  randombytes_buf(bytes.data(), bytes.size());
+  std::array<char, 33> id{};
+  sodium_bin2hex(id.data(), id.size(), bytes.data(), bytes.size());
+  return id.data();
+}
+
+bool hasConditionFields(const nlohmann::json& condition) {
+  return condition.is_object() && condition.contains("deviceId") &&
+         condition.at("deviceId").is_string() && condition.contains("attribute") &&
+         condition.at("attribute").is_string() && condition.contains("equals");
+}
+
+std::string validateDeviceProperty(const nlohmann::json& comparison, const nlohmann::json& source) {
+  if (!comparison.contains("attribute")) {
+    return comparison.contains("equals") ? "select a property for the condition" : "";
+  }
+  if (!comparison.at("attribute").is_string()) {
+    return "trigger attribute must be a string";
+  }
+  const std::string attribute = comparison.at("attribute").get<std::string>();
+  const std::unordered_set<std::string> supported = {
+      "powerOn", "status", "brightness", "color", "volume", "connected", "playbackState"};
+  if (!supported.contains(attribute) || !source.contains(attribute)) {
+    return "unsupported trigger property";
+  }
+  if (!comparison.contains("equals")) {
+    return {};
+  }
+  const auto& expected = comparison.at("equals");
+  if (attribute == "powerOn" || attribute == "connected") {
+    return expected.is_boolean() ? "" : "condition must be true or false";
+  }
+  if (attribute == "brightness" || attribute == "volume") {
+    return expected.is_number_integer() && expected >= 0 && expected <= 100
+               ? ""
+               : "condition must be a whole number from 0 to 100";
+  }
+  if (!expected.is_string()) {
+    return "condition must be a string";
+  }
+  const auto value = expected.get<std::string>();
+  if (attribute == "color") {
+    return std::regex_match(value, std::regex{"^#[0-9a-fA-F]{6}$"})
+               ? ""
+               : "choose a valid condition color";
+  }
+  if (attribute == "status") {
+    return value == "ONLINE" || value == "OFFLINE" || value == "ERROR" ? ""
+                                                                       : "invalid device status";
+  }
+  return value == "PLAYING" || value == "PAUSED" || value == "STOPPED" ? ""
+                                                                       : "invalid playback state";
+}
+
+std::string conditionSkipReason(const nlohmann::json& condition, const DeviceManager& devices) {
+  if (condition.is_null()) {
+    return {};
+  }
+  if (!hasConditionFields(condition)) {
+    return "Condition configuration is invalid.";
+  }
+  const auto source = devices.state(condition.at("deviceId").get<std::string>());
+  if (!source) {
+    return "Condition source device was removed.";
+  }
+  if (source->at("status") != "ONLINE") {
+    return "Condition source is unavailable.";
+  }
+  const auto property = source->find(condition.at("attribute").get<std::string>());
+  if (property == source->end()) {
+    return "Condition property is unavailable.";
+  }
+  return *property == condition.at("equals") ? "" : "Condition value did not match.";
+}
+
+}  // namespace
 
 HomeStr::HomeStr(std::unique_ptr<Database> database, Clock clock)
     : clock_(std::move(clock)), database_(std::move(database)), deviceManager_(*database_) {
-  deviceManager_.setStateObserver(
-      [this](const nlohmann::json& before, const nlohmann::json& after) {
-        const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
-        if (after.value("driver", "") == "esphome" &&
-            deviceManager_.state(after.at("id").get<std::string>()) != after) {
-          return;
-        }
-        publish({{"type", "device_state"}, {"device", after}});
-        handleEvent({"device_state", after.at("id").get<std::string>(), after, before});
-      });
+  deviceManager_.setStateObserver([this](const nlohmann::json& before,
+                                         const nlohmann::json& after) {
+    const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+    if (after.value("driver", "") == "esphome" &&
+        deviceManager_.state(after.at("id").get<std::string>()) != after) {
+      return;
+    }
+    publish({{"type", "device_state"}, {"device", after}});
+    handleEvent({"device_state", after.at("id").get<std::string>(), after, before, activeRunId_});
+  });
 }
 
 bool HomeStr::start(const std::string& householdId) {
@@ -31,10 +117,12 @@ bool HomeStr::start(const std::string& householdId) {
   if (!records) {
     return false;
   }
+  database_->interruptRuleRuns(householdId);
   const std::lock_guard<std::mutex> lock(rulesMutex_);
   householdId_ = householdId;
   rules_.clear();
   nextRuns_.clear();
+  lastSolarSearchDay_ = clock_() / 86400;
   for (const auto& record : *records) {
     rules_.push_back(record.toRule());
     if (record.enabled && record.triggerType == "SCHEDULE") {
@@ -46,6 +134,9 @@ bool HomeStr::start(const std::string& householdId) {
     }
   }
   const auto loaded = deviceManager_.loadHousehold(householdId);
+  if (!database_->recoverLightTimers(householdId, clock_())) {
+    return false;
+  }
   std::cout << "[hub] household " << householdId << ": " << loaded << " device(s) loaded; "
             << rules_.size() << " rule(s) loaded\n";
   return true;
@@ -117,7 +208,12 @@ std::string HomeStr::validateTrigger(const AutomationRule& rule) const {
     return {};
   }
   if (rule.triggerType() == TriggerType::Schedule) {
-    return Schedule::valid(trigger) ? "" : "use a valid five-field cron schedule and IANA timezone";
+    if (Schedule::valid(trigger)) {
+      return {};
+    }
+    return trigger.contains("solar")
+               ? "use a valid solar event, offset, weekdays, coordinates and IANA timezone"
+               : "use a valid five-field cron schedule and IANA timezone";
   }
   if (!trigger.contains("deviceId") || !trigger.at("deviceId").is_string()) {
     return "select a registered trigger device";
@@ -126,45 +222,7 @@ std::string HomeStr::validateTrigger(const AutomationRule& rule) const {
   if (!source) {
     return "trigger device is not registered";
   }
-  if (!trigger.contains("attribute")) {
-    return trigger.contains("equals") ? "select a property for the condition" : "";
-  }
-  if (!trigger.at("attribute").is_string()) {
-    return "trigger attribute must be a string";
-  }
-  const std::string attribute = trigger.at("attribute").get<std::string>();
-  const std::unordered_set<std::string> supported = {
-      "powerOn", "status", "brightness", "color", "volume", "connected", "playbackState"};
-  if (!supported.contains(attribute) || !source->contains(attribute)) {
-    return "unsupported trigger property";
-  }
-  if (!trigger.contains("equals")) {
-    return {};
-  }
-  const auto& expected = trigger.at("equals");
-  if (attribute == "powerOn" || attribute == "connected") {
-    return expected.is_boolean() ? "" : "condition must be true or false";
-  }
-  if (attribute == "brightness" || attribute == "volume") {
-    return expected.is_number_integer() && expected >= 0 && expected <= 100
-               ? ""
-               : "condition must be a whole number from 0 to 100";
-  }
-  if (!expected.is_string()) {
-    return "condition must be a string";
-  }
-  const auto value = expected.get<std::string>();
-  if (attribute == "color") {
-    return std::regex_match(value, std::regex{"^#[0-9a-fA-F]{6}$"})
-               ? ""
-               : "choose a valid condition color";
-  }
-  if (attribute == "status") {
-    return value == "ONLINE" || value == "OFFLINE" || value == "ERROR" ? ""
-                                                                       : "invalid device status";
-  }
-  return value == "PLAYING" || value == "PAUSED" || value == "STOPPED" ? ""
-                                                                       : "invalid playback state";
+  return validateDeviceProperty(trigger, *source);
 }
 
 RuleWriteResult HomeStr::addRule(AutomationRule rule) {
@@ -189,6 +247,23 @@ RuleWriteResult HomeStr::writeRule(AutomationRule rule, bool update) {
   const auto error = validateTrigger(rule);
   if (!error.empty()) {
     return {RuleWriteStatus::InvalidTrigger, error};
+  }
+  const auto& condition = rule.condition();
+  if (!condition.is_null()) {
+    if (rule.triggerType() == TriggerType::Manual) {
+      return {RuleWriteStatus::InvalidTrigger, "manual routines cannot have a condition"};
+    }
+    if (!hasConditionFields(condition)) {
+      return {RuleWriteStatus::InvalidTrigger, "select a condition device, property and value"};
+    }
+    const auto source = deviceManager_.state(condition.at("deviceId").get<std::string>());
+    if (!source) {
+      return {RuleWriteStatus::InvalidTrigger, "condition device is not registered"};
+    }
+    const auto conditionError = validateDeviceProperty(condition, *source);
+    if (!conditionError.empty()) {
+      return {RuleWriteStatus::InvalidTrigger, conditionError};
+    }
   }
   if (update) {
     for (const auto& action : rule.actions()) {
@@ -286,6 +361,68 @@ CommandResult HomeStr::sendCommand(const std::string& deviceId, const std::strin
   return deviceManager_.sendCommand(deviceId, command, params, actorId);
 }
 
+LightTimerWriteResult HomeStr::createLightTimer(const std::string& deviceId,
+                                                const std::string& creatorId,
+                                                std::int64_t durationSeconds) {
+  const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+  const auto device = deviceManager_.state(deviceId);
+  if (!device) {
+    return {LightTimerWriteStatus::NotFound};
+  }
+  if (device->at("type") != "light" || durationSeconds < 1 || durationSeconds > 86400) {
+    return {LightTimerWriteStatus::Invalid};
+  }
+  const auto id = randomId();
+  if (!id) {
+    return {LightTimerWriteStatus::StorageError};
+  }
+  LightTimerRecord timer{*id, householdId_, deviceId, creatorId, clock_() + durationSeconds};
+  const auto saved = database_->createLightTimer(timer);
+  if (!saved) {
+    return {LightTimerWriteStatus::StorageError};
+  }
+  if (!*saved) {
+    return {LightTimerWriteStatus::Conflict};
+  }
+  publishSnapshot();
+  return {LightTimerWriteStatus::Saved, std::move(timer)};
+}
+
+LightTimerWriteResult HomeStr::cancelLightTimer(const std::string& deviceId,
+                                                const std::string& timerId,
+                                                const std::string& userId, bool admin) {
+  std::string householdId;
+  {
+    const std::lock_guard<std::mutex> lock(rulesMutex_);
+    householdId = householdId_;
+  }
+  auto timers = database_->listLightTimers(householdId);
+  if (!timers) {
+    return {LightTimerWriteStatus::StorageError};
+  }
+  const auto timer = std::find_if(timers->begin(), timers->end(), [&](const auto& current) {
+    return current.deviceId == deviceId && current.id == timerId;
+  });
+  if (timer == timers->end()) {
+    return {LightTimerWriteStatus::NotFound};
+  }
+  if (!admin && timer->creatorId != userId) {
+    return {LightTimerWriteStatus::Forbidden};
+  }
+  const auto cancelled =
+      database_->transitionLightTimer(householdId, timerId, "PENDING", "CANCELLED");
+  if (!cancelled) {
+    return {LightTimerWriteStatus::StorageError};
+  }
+  if (!*cancelled) {
+    return {LightTimerWriteStatus::Conflict};
+  }
+  timer->status = "CANCELLED";
+  const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+  publishSnapshot();
+  return {LightTimerWriteStatus::Saved, std::move(*timer)};
+}
+
 std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event, RuleRunReport* report) {
   const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
   eventQueue_.push_back(event);
@@ -297,17 +434,21 @@ std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event, RuleRun
   struct Reset {
     bool& active;
     std::deque<TriggerEvent>& queue;
+    std::int64_t& activeRunId;
 
     ~Reset() {
       active = false;
       queue.clear();
+      activeRunId = 0;
     }
-  } reset{dispatching_, eventQueue_};
+  } reset{dispatching_, eventQueue_, activeRunId_};
 
   std::vector<std::string> fired;
   std::unordered_set<std::string> visited;
   std::size_t actions = 0;
-  while (!eventQueue_.empty()) {
+  bool truncated = false;
+  bool recorded = false;
+  while (!eventQueue_.empty() && !truncated) {
     const auto current = eventQueue_.front();
     eventQueue_.pop_front();
     for (const auto& rule : rules()) {
@@ -325,40 +466,58 @@ std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event, RuleRun
       }
       if (visited.size() >= 64) {
         std::cerr << "[rule] chain rule limit reached\n";
-        if (report) {
-          report->truncated = true;
-        }
-        return fired;
+        truncated = true;
+        break;
       }
       visited.insert(rule.id());
-      fired.push_back(rule.id());
-      for (const auto& action : rule.execute()) {
+      activeRunId_ = database_->startRuleRun(householdId_, rule, clock_(), current.parentRunId);
+      auto outcomes = nlohmann::json::array();
+      const auto skipReason = conditionSkipReason(rule.condition(), deviceManager_);
+      std::string status = skipReason.empty() ? "SUCCEEDED" : "SKIPPED";
+      if (skipReason.empty()) {
+        fired.push_back(rule.id());
+      }
+      const auto pending = skipReason.empty() ? rule.execute() : std::vector<RuleAction>{};
+      for (const auto& action : pending) {
         if (++actions > 256) {
           std::cerr << "[rule] chain action limit reached\n";
-          if (report) {
-            report->truncated = true;
-          }
-          return fired;
+          status = "TRUNCATED";
+          truncated = true;
+          break;
         }
         const auto result = deviceManager_.sendCommand(action.deviceId, action.command,
                                                        action.params, rule.id(), "RULE");
-        if (report) {
-          nlohmann::json outcome{{"ruleId", rule.id()},
-                                 {"ruleName", rule.name()},
-                                 {"deviceId", action.deviceId},
-                                 {"command", action.command},
-                                 {"succeeded", result.ok}};
-          if (!result.ok) {
-            outcome["error"] = result.error;
-          }
-          report->actions.push_back(std::move(outcome));
-        }
+        nlohmann::json outcome{{"ruleId", rule.id()},
+                               {"ruleName", rule.name()},
+                               {"deviceId", action.deviceId},
+                               {"command", action.command},
+                               {"succeeded", result.ok}};
         if (!result.ok) {
+          status = "FAILED";
+          outcome["error"] = result.error;
           std::cerr << "[rule " << rule.id() << "] " << action.command << " on " << action.deviceId
                     << " failed: " << result.error << '\n';
         }
+        if (report) {
+          report->actions.push_back(outcome);
+        }
+        outcomes.push_back(std::move(outcome));
+      }
+      if (activeRunId_ != 0) {
+        database_->finishRuleRun(householdId_, activeRunId_, status, outcomes, skipReason);
+        recorded = true;
+      }
+      activeRunId_ = 0;
+      if (truncated) {
+        break;
       }
     }
+  }
+  if (report && truncated) {
+    report->truncated = true;
+  }
+  if (recorded) {
+    publishSnapshot();
   }
   return fired;
 }
@@ -370,21 +529,29 @@ void HomeStr::tickSchedules(std::int64_t now) {
   bool changed = false;
   {
     const std::lock_guard<std::mutex> lock(rulesMutex_);
+    const auto utcDay = now / 86400;
+    const bool searchAgain = utcDay != lastSolarSearchDay_;
+    lastSolarSearchDay_ = utcDay;
     for (auto& rule : rules_) {
       const auto planned = nextRuns_.find(rule.id());
-      if (!rule.enabled() || rule.triggerType() != TriggerType::Schedule ||
-          planned == nextRuns_.end() || planned->second > minute) {
+      if (!rule.enabled() || rule.triggerType() != TriggerType::Schedule) {
         continue;
       }
-      const auto expected = planned->second;
-      nextRuns_.erase(planned);
+      const bool hasPlan = planned != nextRuns_.end();
+      if (hasPlan ? planned->second > minute
+                  : !(searchAgain && rule.triggerPayload().contains("solar"))) {
+        continue;
+      }
+      const bool dueNow = hasPlan && planned->second == minute;
       const auto next =
           Schedule::next(rule.triggerPayload(), std::max(now, rule.lastFiredAt().value_or(0)));
       if (next) {
         nextRuns_[rule.id()] = *next;
+      } else if (hasPlan) {
+        nextRuns_.erase(planned);
       }
-      changed = true;
-      if (expected == minute && Schedule::due(rule.triggerPayload(), minute) &&
+      changed |= hasPlan || next.has_value();
+      if (dueNow && Schedule::due(rule.triggerPayload(), minute) &&
           database_->claimScheduledRun(householdId_, rule.id(), minute)) {
         rule.setLastFiredAt(minute);
         due.push_back(rule.id());
@@ -395,6 +562,28 @@ void HomeStr::tickSchedules(std::int64_t now) {
     handleEvent({"schedule", "", {{"ruleId", id}}});
   }
   if (changed) {
+    publishSnapshot();
+  }
+  tickLightTimers(now);
+}
+
+void HomeStr::tickLightTimers(std::int64_t now) {
+  const auto due = database_->listLightTimers(householdId_, now);
+  if (!due) {
+    return;
+  }
+  bool claimed = false;
+  for (const auto& timer : *due) {
+    if (!database_->transitionLightTimer(householdId_, timer.id, "PENDING", "CLAIMED")
+             .value_or(false)) {
+      continue;
+    }
+    claimed = true;
+    const auto result = sendCommand(timer.deviceId, "turnOff", nlohmann::json::object(), "");
+    database_->transitionLightTimer(householdId_, timer.id, "CLAIMED",
+                                    result.ok ? "SUCCEEDED" : "FAILED");
+  }
+  if (claimed) {
     publishSnapshot();
   }
 }
@@ -415,12 +604,82 @@ void HomeStr::publish(const nlohmann::json& event) {
   }
 }
 
+std::optional<bool> HomeStr::saveRoom(const std::optional<std::string>& id, const std::string& name,
+                                      const std::optional<std::string>& floor) {
+  const auto roomId = id ? id : randomId();
+  if (!roomId) {
+    return std::nullopt;
+  }
+  const auto saved = database_->saveRoom({*roomId, householdId_, name, floor, {}}, !id);
+  if (saved.value_or(false)) {
+    publishSnapshot();
+  }
+  return saved;
+}
+
+std::optional<bool> HomeStr::removeRoom(const std::string& id) {
+  const auto removed = database_->deleteRoom(householdId_, id);
+  if (removed.value_or(false)) {
+    publishSnapshot();
+  }
+  return removed;
+}
+
+std::optional<bool> HomeStr::assignDeviceRoom(const std::string& deviceId,
+                                              const std::optional<std::string>& roomId) {
+  const auto saved = database_->assignDeviceRoom(householdId_, deviceId, roomId);
+  if (saved.value_or(false)) {
+    publishSnapshot();
+  }
+  return saved;
+}
+
+nlohmann::json HomeStr::roomLayout() const {
+  return {{"rooms", database_->listRooms(householdId_)}};
+}
+
+std::optional<nlohmann::json> HomeStr::turnOffLights(std::string_view group, bool byFloor,
+                                                     const std::string& actorId) {
+  const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+  const auto rooms = database_->listRooms(householdId_);
+  if (rooms.is_null()) {
+    return std::nullopt;
+  }
+  auto results = nlohmann::json::array();
+  for (const auto& room : rooms) {
+    if (room.at(byFloor ? "floor" : "id") != group) {
+      continue;
+    }
+    for (const auto& id : room.at("deviceIds")) {
+      const auto& deviceId = id.get_ref<const std::string&>();
+      const auto device = deviceManager_.state(deviceId);
+      if (!device || device->at("type") != "light") {
+        continue;
+      }
+      const auto result = sendCommand(deviceId, "turnOff", nlohmann::json::object(), actorId);
+      auto& outcome = results.emplace_back(
+          nlohmann::json{{"deviceId", deviceId}, {"name", device->at("name")}, {"ok", result.ok}});
+      if (!result.ok) {
+        outcome["error"] = result.error;
+        // The command observer skips failed light commands, even when reachability changes.
+        const auto updated = deviceManager_.state(deviceId);
+        if (updated && updated != device) {
+          publish({{"type", "device_state"}, {"device", *updated}});
+        }
+      }
+    }
+  }
+  return results;
+}
+
 void HomeStr::publishSnapshot() {
+  const std::lock_guard<std::mutex> lock(snapshotMutex_);
   publish({{"type", "snapshot"}, {"payload", dashboard()}});
 }
 
 nlohmann::json HomeStr::ruleJsonLocked(const AutomationRule& rule) const {
   auto result = rule.toJson();
+  result["recentRuns"] = database_->listRuleRuns(householdId_, rule.id());
   if (rule.triggerType() == TriggerType::Schedule) {
     const auto next = nextRuns_.find(rule.id());
     result["nextRunAt"] = rule.enabled() && next != nextRuns_.end()
@@ -441,9 +700,18 @@ nlohmann::json HomeStr::dashboard() const {
   for (const auto& rule : rules_) {
     rules.push_back(ruleJsonLocked(rule));
   }
+  nlohmann::json lightTimers = nullptr;
+  if (const auto records = database_->listLightTimers(householdId_)) {
+    lightTimers = nlohmann::json::array();
+    for (const auto& timer : *records) {
+      lightTimers.push_back(timer.toJson());
+    }
+  }
   return {{"householdId", householdId_},
           {"devices", deviceManager_.snapshot()},
-          {"rules", std::move(rules)}};
+          {"rules", std::move(rules)},
+          {"rooms", database_->listRooms(householdId_)},
+          {"lightTimers", std::move(lightTimers)}};
 }
 
 }  // namespace homestr

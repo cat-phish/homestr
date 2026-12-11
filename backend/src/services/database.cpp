@@ -21,6 +21,8 @@
 namespace homestr {
 namespace {
 
+constexpr std::size_t RECENT_RUN_LIMIT = 10;
+
 std::string envOr(const char* key, std::string fallback) {
   const char* value = std::getenv(key);
   return (value != nullptr && *value != '\0') ? std::string{value} : std::move(fallback);
@@ -47,7 +49,7 @@ User UserRecord::toUser() const {
 }
 
 AutomationRule RuleRecord::toRule() const {
-  AutomationRule rule{id, name, parseTriggerType(triggerType), triggerPayload};
+  AutomationRule rule{id, name, parseTriggerType(triggerType), triggerPayload, condition};
   rule.setLastFiredAt(lastFiredAt);
   for (const auto& action : actions) {
     rule.addAction(action);
@@ -66,7 +68,23 @@ RuleRecord RuleRecord::fromRule(const AutomationRule& rule, const std::string& h
           std::string{toString(rule.triggerType())},
           rule.triggerPayload(),
           rule.actions(),
-          rule.lastFiredAt()};
+          rule.lastFiredAt(),
+          rule.condition()};
+}
+
+nlohmann::json RoomRecord::toJson() const {
+  return {{"id", id},
+          {"name", name},
+          {"floor", floor ? nlohmann::json(*floor) : nlohmann::json(nullptr)},
+          {"deviceIds", deviceIds}};
+}
+
+nlohmann::json LightTimerRecord::toJson() const {
+  return {{"id", id},
+          {"deviceId", deviceId},
+          {"creatorId", creatorId},
+          {"deadline", deadline},
+          {"status", status}};
 }
 
 // ---------------------------------------------------------------------------
@@ -189,9 +207,202 @@ bool InMemoryDatabase::claimScheduledRun(const std::string& householdId, const s
 
 bool InMemoryDatabase::deleteRule(const std::string& householdId, const std::string& ruleId) {
   const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  std::erase_if(ruleRuns_, [&](const auto& entry) {
+    return entry.householdId == householdId && entry.run.at("ruleId") == ruleId;
+  });
   return std::erase_if(rules_, [&](const auto& rule) {
            return rule.id == ruleId && rule.householdId == householdId;
          }) > 0;
+}
+
+std::int64_t InMemoryDatabase::startRuleRun(const std::string& householdId,
+                                            const AutomationRule& rule, std::int64_t startedAt,
+                                            std::int64_t parentRunId) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (std::none_of(rules_.begin(), rules_.end(), [&](const auto& entry) {
+        return entry.householdId == householdId && entry.id == rule.id();
+      })) {
+    return 0;
+  }
+  const auto id = nextRunId_++;
+  ruleRuns_.push_back(
+      {householdId,
+       {{"id", std::to_string(id)},
+        {"ruleId", rule.id()},
+        {"triggerType", toString(rule.triggerType())},
+        {"trigger", rule.triggerPayload()},
+        {"startedAt", startedAt},
+        {"status", "RUNNING"},
+        {"skipReason", nullptr},
+        {"parentRunId",
+         parentRunId == 0 ? nlohmann::json(nullptr) : nlohmann::json(std::to_string(parentRunId))},
+        {"actions", nlohmann::json::array()}}});
+  return id;
+}
+
+void InMemoryDatabase::finishRuleRun(const std::string& householdId, std::int64_t runId,
+                                     const std::string& status, const nlohmann::json& actions,
+                                     const std::string& skipReason) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto id = std::to_string(runId);
+  for (auto& entry : ruleRuns_) {
+    if (entry.householdId == householdId && entry.run.at("id") == id &&
+        entry.run.at("status") == "RUNNING") {
+      entry.run["status"] = status;
+      entry.run["actions"] = actions;
+      if (!skipReason.empty()) {
+        entry.run["skipReason"] = skipReason;
+      }
+      return;
+    }
+  }
+}
+
+void InMemoryDatabase::interruptRuleRuns(const std::string& householdId) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  for (auto& entry : ruleRuns_) {
+    if (entry.householdId == householdId && entry.run.at("status") == "RUNNING") {
+      entry.run["status"] = "INCOMPLETE";
+    }
+  }
+}
+
+nlohmann::json InMemoryDatabase::listRuleRuns(const std::string& householdId,
+                                              const std::string& ruleId) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto history = nlohmann::json::array();
+  for (auto it = ruleRuns_.rbegin(); it != ruleRuns_.rend() && history.size() < RECENT_RUN_LIMIT;
+       ++it) {
+    if (it->householdId == householdId && it->run.at("ruleId") == ruleId) {
+      history.push_back(it->run);
+    }
+  }
+  return history;
+}
+
+std::optional<bool> InMemoryDatabase::createLightTimer(const LightTimerRecord& timer) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  for (auto& existing : lightTimers_) {
+    if (existing.deviceId == timer.deviceId) {
+      if (existing.status == "PENDING" || existing.status == "CLAIMED") {
+        return false;
+      }
+      existing = timer;
+      return true;
+    }
+  }
+  lightTimers_.push_back(timer);
+  return true;
+}
+
+std::optional<bool> InMemoryDatabase::transitionLightTimer(const std::string& householdId,
+                                                           const std::string& id,
+                                                           const std::string& from,
+                                                           const std::string& to) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  for (auto& timer : lightTimers_) {
+    if (timer.householdId == householdId && timer.id == id && timer.status == from) {
+      timer.status = to;
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<std::vector<LightTimerRecord>> InMemoryDatabase::listLightTimers(
+    const std::string& householdId, std::optional<std::int64_t> dueAt) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  std::vector<LightTimerRecord> timers;
+  for (const auto& timer : lightTimers_) {
+    if (timer.householdId == householdId &&
+        (!dueAt || (timer.status == "PENDING" && timer.deadline <= *dueAt))) {
+      timers.push_back(timer);
+    }
+  }
+  return timers;
+}
+
+bool InMemoryDatabase::recoverLightTimers(const std::string& householdId, std::int64_t now) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  for (auto& timer : lightTimers_) {
+    if (timer.householdId != householdId) {
+      continue;
+    }
+    if (timer.status == "CLAIMED") {
+      timer.status = "UNKNOWN";
+    } else if (timer.status == "PENDING" && timer.deadline <= now) {
+      timer.status = "MISSED";
+    }
+  }
+  return true;
+}
+
+nlohmann::json InMemoryDatabase::listRooms(const std::string& householdId) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto rooms = nlohmann::json::array();
+  for (auto room : rooms_) {
+    if (room.householdId != householdId) {
+      continue;
+    }
+    for (const auto& device : devices_) {
+      if (device.householdId == householdId && device.roomId == room.id) {
+        room.deviceIds.push_back(device.id);
+      }
+    }
+    rooms.push_back(room.toJson());
+  }
+  return rooms;
+}
+
+std::optional<bool> InMemoryDatabase::saveRoom(const RoomRecord& room, bool creating) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto match = std::find_if(rooms_.begin(), rooms_.end(),
+                                  [&](const auto& entry) { return entry.id == room.id; });
+  if (creating) {
+    if (match != rooms_.end()) {
+      return std::nullopt;
+    }
+    rooms_.push_back(room);
+  } else {
+    if (match == rooms_.end() || match->householdId != room.householdId) {
+      return false;
+    }
+    *match = room;
+  }
+  return true;
+}
+
+std::optional<bool> InMemoryDatabase::deleteRoom(const std::string& householdId,
+                                                 const std::string& id) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (!std::erase_if(rooms_, [&](const auto& room) {
+        return room.householdId == householdId && room.id == id;
+      })) {
+    return false;
+  }
+  for (auto& device : devices_) {
+    if (device.roomId == id) {
+      device.roomId.reset();
+    }
+  }
+  return true;
+}
+
+std::optional<bool> InMemoryDatabase::assignDeviceRoom(const std::string& householdId,
+                                                       const std::string& deviceId,
+                                                       const std::optional<std::string>& roomId) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto device = std::find_if(devices_.begin(), devices_.end(), [&](const auto& entry) {
+    return entry.householdId == householdId && entry.id == deviceId;
+  });
+  if (device == devices_.end() ||
+      (roomId && std::none_of(rooms_.begin(), rooms_.end(), [&](const auto& room) {
+         return room.householdId == householdId && room.id == *roomId;
+       }))) {
+    return false;
+  }
+  device->roomId = roomId;
+  return true;
 }
 
 std::vector<DeviceRecord> InMemoryDatabase::listDevices(const std::string& householdId) {
@@ -223,8 +434,11 @@ bool InMemoryDatabase::saveDevice(const DeviceRecord& record) {
                    [&record](const DeviceRecord& device) { return device.id == record.id; });
   if (match == devices_.end()) {
     devices_.push_back(record);
+    devices_.back().roomId.reset();
   } else {
+    const auto roomId = match->householdId == record.householdId ? match->roomId : std::nullopt;
     *match = record;
+    match->roomId = roomId;
   }
   return true;
 }
@@ -251,6 +465,7 @@ bool InMemoryDatabase::deleteDevice(const std::string& deviceId) {
   }
   devices_.erase(removed, devices_.end());
   std::erase_if(events_, [&](const auto& event) { return event.at("deviceId") == deviceId; });
+  std::erase_if(lightTimers_, [&](const auto& timer) { return timer.deviceId == deviceId; });
   // Mirror the schema's ON DELETE CASCADE on automation_actions.device_id.
   for (RuleRecord& rule : rules_) {
     std::erase_if(rule.actions,
@@ -452,7 +667,7 @@ class MariaDbDatabase : public Database {
     try {
       std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
           "SELECT r.id, r.household_id, r.name, r.enabled, r.trigger_type, r.trigger_payload, "
-          "UNIX_TIMESTAMP(r.last_fired_at) AS last_fired_at, "
+          "UNIX_TIMESTAMP(r.last_fired_at) AS last_fired_at, r.condition_payload, "
           "a.id AS action_id, a.device_id, a.command, a.command_params "
           "FROM automation_rules r LEFT JOIN automation_actions a ON a.rule_id = r.id "
           "WHERE r.household_id = ? ORDER BY r.id, a.sequence_no"));
@@ -472,6 +687,9 @@ class MariaDbDatabase : public Database {
           }
           record.triggerType = rows->getString("trigger_type").c_str();
           record.triggerPayload = nlohmann::json::parse(rows->getString("trigger_payload").c_str());
+          if (!rows->isNull("condition_payload")) {
+            record.condition = nlohmann::json::parse(rows->getString("condition_payload").c_str());
+          }
           records.push_back(std::move(record));
         }
         if (!rows->isNull("action_id")) {
@@ -509,16 +727,19 @@ class MariaDbDatabase : public Database {
       }
       std::unique_ptr<sql::PreparedStatement> rule(connection_->prepareStatement(
           "INSERT INTO automation_rules (id, household_id, name, enabled, trigger_type, "
-          "trigger_payload) "
-          "VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), "
+          "trigger_payload, condition_payload) "
+          "VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, 'null')) ON DUPLICATE KEY UPDATE name = "
+          "VALUES(name), "
           "enabled = VALUES(enabled), trigger_type = VALUES(trigger_type), "
-          "trigger_payload = VALUES(trigger_payload)"));
+          "trigger_payload = VALUES(trigger_payload), condition_payload = "
+          "VALUES(condition_payload)"));
       rule->setString(1, record.id);
       rule->setString(2, record.householdId);
       rule->setString(3, record.name);
       rule->setBoolean(4, record.enabled);
       rule->setString(5, record.triggerType);
       rule->setString(6, record.triggerPayload.dump());
+      rule->setString(7, record.condition.dump());
       rule->executeUpdate();
       std::unique_ptr<sql::PreparedStatement> clear(
           connection_->prepareStatement("DELETE FROM automation_actions WHERE rule_id = ?"));
@@ -570,6 +791,90 @@ class MariaDbDatabase : public Database {
     }
   }
 
+  std::optional<bool> createLightTimer(const LightTimerRecord& timer) override {
+    const auto lock = acquire();
+    try {
+      // Change status last so all preceding assignments see the prior status.
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "INSERT INTO light_timers (id, household_id, device_id, creator_id, deadline) "
+          "VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE "
+          "id = IF(status IN ('PENDING', 'CLAIMED'), id, VALUES(id)), "
+          "creator_id = IF(status IN ('PENDING', 'CLAIMED'), creator_id, VALUES(creator_id)), "
+          "deadline = IF(status IN ('PENDING', 'CLAIMED'), deadline, VALUES(deadline)), "
+          "status = IF(status IN ('PENDING', 'CLAIMED'), status, 'PENDING') RETURNING id"));
+      statement->setString(1, timer.id);
+      statement->setString(2, timer.householdId);
+      statement->setString(3, timer.deviceId);
+      statement->setString(4, timer.creatorId);
+      statement->setInt64(5, timer.deadline);
+      std::unique_ptr<sql::ResultSet> rows(statement->executeQuery());
+      return rows->next() && rows->getString("id").c_str() == timer.id;
+    } catch (const sql::SQLException&) {
+      std::cerr << "[db] light timer creation failed\n";
+      return std::nullopt;
+    }
+  }
+
+  std::optional<bool> transitionLightTimer(const std::string& householdId, const std::string& id,
+                                           const std::string& from,
+                                           const std::string& to) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "UPDATE light_timers SET status = ? WHERE household_id = ? AND id = ? AND status = ?"));
+      statement->setString(1, to);
+      statement->setString(2, householdId);
+      statement->setString(3, id);
+      statement->setString(4, from);
+      return statement->executeUpdate() == 1;
+    } catch (const sql::SQLException&) {
+      std::cerr << "[db] light timer status update failed\n";
+      return std::nullopt;
+    }
+  }
+
+  std::optional<std::vector<LightTimerRecord>> listLightTimers(
+      const std::string& householdId, std::optional<std::int64_t> dueAt) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "SELECT id, device_id, creator_id, deadline, status FROM light_timers "
+          "WHERE household_id = ? AND (? OR (status = 'PENDING' AND deadline <= ?))"));
+      statement->setString(1, householdId);
+      statement->setBoolean(2, !dueAt);
+      statement->setInt64(3, dueAt.value_or(0));
+      std::unique_ptr<sql::ResultSet> rows(statement->executeQuery());
+      std::vector<LightTimerRecord> timers;
+      while (rows->next()) {
+        timers.push_back({rows->getString("id").c_str(), householdId,
+                          rows->getString("device_id").c_str(),
+                          rows->getString("creator_id").c_str(), rows->getInt64("deadline"),
+                          rows->getString("status").c_str()});
+      }
+      return timers;
+    } catch (const sql::SQLException&) {
+      std::cerr << "[db] light timer read failed\n";
+      return std::nullopt;
+    }
+  }
+
+  bool recoverLightTimers(const std::string& householdId, std::int64_t now) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "UPDATE light_timers SET status = IF(status = 'CLAIMED', 'UNKNOWN', 'MISSED') "
+          "WHERE household_id = ? AND (status = 'CLAIMED' OR "
+          "(status = 'PENDING' AND deadline <= ?))"));
+      statement->setString(1, householdId);
+      statement->setInt64(2, now);
+      statement->executeUpdate();
+      return true;
+    } catch (const sql::SQLException&) {
+      std::cerr << "[db] light timer recovery failed\n";
+      return false;
+    }
+  }
+
   bool deleteRule(const std::string& householdId, const std::string& ruleId) override {
     const auto lock = acquire();
     try {
@@ -581,6 +886,194 @@ class MariaDbDatabase : public Database {
     } catch (const sql::SQLException&) {
       std::cerr << "[db] rule deletion failed\n";
       return false;
+    }
+  }
+
+  std::int64_t startRuleRun(const std::string& householdId, const AutomationRule& rule,
+                            std::int64_t startedAt, std::int64_t parentRunId) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "INSERT INTO automation_runs (household_id, rule_id, parent_run_id, trigger_type, "
+          "trigger_payload, started_at, status, actions) "
+          "SELECT household_id, id, NULLIF(?, 0), ?, ?, ?, 'RUNNING', '[]' "
+          "FROM automation_rules WHERE household_id = ? AND id = ? RETURNING id"));
+      statement->setInt64(1, parentRunId);
+      statement->setString(2, std::string(toString(rule.triggerType())));
+      statement->setString(3, rule.triggerPayload().dump());
+      statement->setInt64(4, startedAt);
+      statement->setString(5, householdId);
+      statement->setString(6, rule.id());
+      std::unique_ptr<sql::ResultSet> rows(statement->executeQuery());
+      return rows->next() ? rows->getInt64("id") : 0;
+    } catch (const sql::SQLException& error) {
+      std::cerr << "[db] startRuleRun: " << error.what() << '\n';
+      return 0;
+    }
+  }
+
+  void finishRuleRun(const std::string& householdId, std::int64_t runId, const std::string& status,
+                     const nlohmann::json& actions, const std::string& skipReason) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "UPDATE automation_runs SET status = ?, actions = ?, skip_reason = NULLIF(?, '') "
+          "WHERE household_id = ? AND id = ? AND status = 'RUNNING'"));
+      statement->setString(1, status);
+      statement->setString(2, actions.dump());
+      statement->setString(3, skipReason);
+      statement->setString(4, householdId);
+      statement->setInt64(5, runId);
+      statement->executeUpdate();
+    } catch (const sql::SQLException& error) {
+      std::cerr << "[db] finishRuleRun: " << error.what() << '\n';
+    }
+  }
+
+  void interruptRuleRuns(const std::string& householdId) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(
+          connection_->prepareStatement("UPDATE automation_runs SET status = 'INCOMPLETE' "
+                                        "WHERE household_id = ? AND status = 'RUNNING'"));
+      statement->setString(1, householdId);
+      statement->executeUpdate();
+    } catch (const sql::SQLException& error) {
+      std::cerr << "[db] interruptRuleRuns: " << error.what() << '\n';
+    }
+  }
+
+  nlohmann::json listRuleRuns(const std::string& householdId, const std::string& ruleId) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "SELECT id, parent_run_id, trigger_type, trigger_payload, started_at, status, actions, "
+          "skip_reason "
+          "FROM automation_runs WHERE household_id = ? AND rule_id = ? ORDER BY id DESC LIMIT ?"));
+      statement->setString(1, householdId);
+      statement->setString(2, ruleId);
+      statement->setInt(3, static_cast<int>(RECENT_RUN_LIMIT));
+      std::unique_ptr<sql::ResultSet> rows(statement->executeQuery());
+      auto history = nlohmann::json::array();
+      while (rows->next()) {
+        history.push_back(
+            {{"id", std::to_string(rows->getInt64("id"))},
+             {"ruleId", ruleId},
+             {"triggerType", rows->getString("trigger_type").c_str()},
+             {"trigger", nlohmann::json::parse(rows->getString("trigger_payload").c_str())},
+             {"startedAt", rows->getInt64("started_at")},
+             {"status", rows->getString("status").c_str()},
+             {"skipReason", rows->isNull("skip_reason")
+                                ? nlohmann::json(nullptr)
+                                : nlohmann::json(rows->getString("skip_reason").c_str())},
+             {"parentRunId", rows->isNull("parent_run_id")
+                                 ? nlohmann::json(nullptr)
+                                 : nlohmann::json(std::to_string(rows->getInt64("parent_run_id")))},
+             {"actions", nlohmann::json::parse(rows->getString("actions").c_str())}});
+      }
+      return history;
+    } catch (const sql::SQLException& error) {
+      std::cerr << "[db] listRuleRuns: " << error.what() << '\n';
+      return nullptr;
+    }
+  }
+
+  nlohmann::json listRooms(const std::string& householdId) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "SELECT r.id, r.name, r.floor, d.id AS device_id FROM rooms r "
+          "LEFT JOIN devices d ON d.room_id = r.id AND d.household_id = r.household_id "
+          "WHERE r.household_id = ? ORDER BY r.id, d.id"));
+      statement->setString(1, householdId);
+      std::unique_ptr<sql::ResultSet> rows(statement->executeQuery());
+      auto rooms = nlohmann::json::array();
+      while (rows->next()) {
+        const std::string id = rows->getString("id").c_str();
+        if (rooms.empty() || rooms.back().at("id") != id) {
+          const RoomRecord room{id,
+                                householdId,
+                                rows->getString("name").c_str(),
+                                rows->isNull("floor")
+                                    ? std::nullopt
+                                    : std::optional<std::string>{rows->getString("floor").c_str()},
+                                {}};
+          rooms.push_back(room.toJson());
+        }
+        if (!rows->isNull("device_id")) {
+          rooms.back().at("deviceIds").push_back(rows->getString("device_id").c_str());
+        }
+      }
+      return rooms;
+    } catch (const sql::SQLException& error) {
+      std::cerr << "[db] listRooms: " << error.what() << '\n';
+      return nullptr;
+    }
+  }
+
+  std::optional<bool> saveRoom(const RoomRecord& room, bool creating) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          creating ? "INSERT INTO rooms (name, floor, household_id, id) "
+                     "VALUES (?, NULLIF(?, ''), ?, ?)"
+                   : "UPDATE rooms SET name = ?, floor = NULLIF(?, '') "
+                     "WHERE household_id = ? AND id = ?"));
+      statement->setString(1, room.name);
+      statement->setString(2, room.floor.value_or(""));
+      statement->setString(3, room.householdId);
+      statement->setString(4, room.id);
+      if (statement->executeUpdate() > 0) {
+        return true;
+      }
+      // A repeat update can leave the row unchanged.
+      return roomExists(room.householdId, room.id);
+    } catch (const sql::SQLException& error) {
+      std::cerr << "[db] saveRoom: " << error.what() << '\n';
+      return std::nullopt;
+    }
+  }
+
+  std::optional<bool> deleteRoom(const std::string& householdId, const std::string& id) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(
+          connection_->prepareStatement("DELETE FROM rooms WHERE household_id = ? AND id = ?"));
+      statement->setString(1, householdId);
+      statement->setString(2, id);
+      return statement->executeUpdate() > 0;
+    } catch (const sql::SQLException& error) {
+      std::cerr << "[db] deleteRoom: " << error.what() << '\n';
+      return std::nullopt;
+    }
+  }
+
+  std::optional<bool> assignDeviceRoom(const std::string& householdId, const std::string& deviceId,
+                                       const std::optional<std::string>& roomId) override {
+    const auto lock = acquire();
+    try {
+      if (roomId && !roomExists(householdId, *roomId)) {
+        return false;
+      }
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "UPDATE devices SET room_id = NULLIF(?, '') WHERE household_id = ? AND id = ?"));
+      statement->setString(1, roomId.value_or(""));
+      statement->setString(2, householdId);
+      statement->setString(3, deviceId);
+      if (statement->executeUpdate() > 0) {
+        return true;
+      }
+      std::unique_ptr<sql::PreparedStatement> check(
+          connection_->prepareStatement("SELECT 1 FROM devices WHERE household_id = ? AND id = ? "
+                                        "AND room_id <=> NULLIF(?, '')"));
+      check->setString(1, householdId);
+      check->setString(2, deviceId);
+      check->setString(3, roomId.value_or(""));
+      std::unique_ptr<sql::ResultSet> rows(check->executeQuery());
+      return rows->next();
+    } catch (const sql::SQLException& error) {
+      std::cerr << "[db] assignDeviceRoom: " << error.what() << '\n';
+      return std::nullopt;
     }
   }
 
@@ -717,10 +1210,19 @@ class MariaDbDatabase : public Database {
   }
 
  private:
+  bool roomExists(const std::string& householdId, const std::string& id) {
+    std::unique_ptr<sql::PreparedStatement> statement(
+        connection_->prepareStatement("SELECT 1 FROM rooms WHERE household_id = ? AND id = ?"));
+    statement->setString(1, householdId);
+    statement->setString(2, id);
+    std::unique_ptr<sql::ResultSet> rows(statement->executeQuery());
+    return rows->next();
+  }
+
   // Subtype columns come back NULL for the other device types; readDevice only
   // reads the ones matching device_type.
   static constexpr const char* DEVICE_SELECT =
-      "SELECT d.id, d.household_id, d.name, d.ip_address, d.device_type, "
+      "SELECT d.id, d.household_id, d.room_id, d.name, d.ip_address, d.device_type, "
       "d.status, d.power_on, d.metadata, "
       "l.brightness, l.color, s.connected, s.volume, s.playback_state, "
       "s.current_track "
@@ -732,6 +1234,9 @@ class MariaDbDatabase : public Database {
     DeviceRecord record;
     record.id = rows.getString("id").c_str();
     record.householdId = rows.isNull("household_id") ? "" : rows.getString("household_id").c_str();
+    if (!rows.isNull("room_id")) {
+      record.roomId = rows.getString("room_id").c_str();
+    }
     record.name = rows.getString("name").c_str();
     record.ipAddress = rows.getString("ip_address").c_str();
     record.deviceType = rows.getString("device_type").c_str();
@@ -763,7 +1268,9 @@ class MariaDbDatabase : public Database {
         "INSERT INTO devices (id, household_id, name, ip_address, "
         "device_type, status, "
         "power_on, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON DUPLICATE KEY UPDATE household_id = VALUES(household_id), "
+        "ON DUPLICATE KEY UPDATE "
+        "room_id = IF(household_id <=> VALUES(household_id), room_id, NULL), "
+        "household_id = VALUES(household_id), "
         "name = VALUES(name), "
         "ip_address = VALUES(ip_address), status = VALUES(status), "
         "power_on = VALUES(power_on), metadata = VALUES(metadata)"));

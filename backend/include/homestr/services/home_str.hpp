@@ -34,6 +34,13 @@ struct RuleRunReport {
   bool truncated = false;
 };
 
+enum class LightTimerWriteStatus { Saved, Invalid, NotFound, Conflict, Forbidden, StorageError };
+
+struct LightTimerWriteResult {
+  LightTimerWriteStatus status;
+  LightTimerRecord timer = {};
+};
+
 // `HomeStr` central controller: owns the Database and the DeviceManager and
 // coordinates the automation rules between them. The controllers hold a
 // reference to this object and nothing else.
@@ -79,6 +86,18 @@ class HomeStr {
 
   CommandResult sendCommand(const std::string& deviceId, const std::string& command,
                             const nlohmann::json& params, const std::string& actorId);
+  LightTimerWriteResult createLightTimer(const std::string& deviceId, const std::string& creatorId,
+                                         std::int64_t durationSeconds);
+  LightTimerWriteResult cancelLightTimer(const std::string& deviceId, const std::string& timerId,
+                                         const std::string& userId, bool admin);
+  std::optional<bool> saveRoom(const std::optional<std::string>& id, const std::string& name,
+                               const std::optional<std::string>& floor);
+  std::optional<bool> removeRoom(const std::string& id);
+  std::optional<bool> assignDeviceRoom(const std::string& deviceId,
+                                       const std::optional<std::string>& roomId);
+  nlohmann::json roomLayout() const;
+  std::optional<nlohmann::json> turnOffLights(std::string_view group, bool byFloor,
+                                              const std::string& actorId);
   void tickSchedules(std::int64_t now);
   void setEventSink(EventSink sink);
   nlohmann::json ruleJson(const AutomationRule& rule) const;
@@ -90,15 +109,19 @@ class HomeStr {
   RuleWriteResult writeRule(AutomationRule rule, bool update);
   std::string validateTrigger(const AutomationRule& rule) const;
   nlohmann::json ruleJsonLocked(const AutomationRule& rule) const;
+  void tickLightTimers(std::int64_t now);
   void publish(const nlohmann::json& event);
   void publishSnapshot();
+  std::mutex snapshotMutex_;
   Clock clock_;
   mutable std::mutex sinkMutex_;
   EventSink eventSink_;
   std::recursive_mutex engineMutex_;
   bool dispatching_ = false;
+  std::int64_t activeRunId_ = 0;
   std::deque<TriggerEvent> eventQueue_;
   std::unordered_map<std::string, std::int64_t> nextRuns_;
+  std::int64_t lastSolarSearchDay_ = 0;
   std::unique_ptr<Database> database_;
   DeviceManager deviceManager_;
   mutable std::mutex rulesMutex_;

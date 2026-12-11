@@ -45,6 +45,17 @@ struct DeviceRecord {
   // `devices.metadata`: vendor/driver configuration, e.g.
   // {"driver":"hue","lightId":"3"}. A Hue bridge record also holds its private API key.
   nlohmann::json metadata = nlohmann::json::object();
+  std::optional<std::string> roomId = std::nullopt;
+};
+
+struct RoomRecord {
+  std::string id;
+  std::string householdId;
+  std::string name;
+  std::optional<std::string> floor;
+  std::vector<std::string> deviceIds;
+
+  nlohmann::json toJson() const;
 };
 
 struct UserRecord {
@@ -73,9 +84,21 @@ struct RuleRecord {
   nlohmann::json triggerPayload = nlohmann::json::object();
   std::vector<RuleAction> actions;
   std::optional<std::int64_t> lastFiredAt;
+  nlohmann::json condition = nullptr;
 
   AutomationRule toRule() const;
   static RuleRecord fromRule(const AutomationRule& rule, const std::string& householdId);
+};
+
+struct LightTimerRecord {
+  std::string id;
+  std::string householdId;
+  std::string deviceId;
+  std::string creatorId;
+  std::int64_t deadline = 0;
+  std::string status = "PENDING";
+
+  nlohmann::json toJson() const;
 };
 
 // Persistence boundary. Controllers and services depend on this interface only,
@@ -104,6 +127,34 @@ class Database {
   virtual bool claimScheduledRun(const std::string& householdId, const std::string& ruleId,
                                  std::int64_t minute) = 0;
   virtual bool deleteRule(const std::string& householdId, const std::string& ruleId) = 0;
+
+  // History is best effort. A zero ID means the start could not be recorded.
+  virtual std::int64_t startRuleRun(const std::string& householdId, const AutomationRule& rule,
+                                    std::int64_t startedAt, std::int64_t parentRunId) = 0;
+  virtual void finishRuleRun(const std::string& householdId, std::int64_t runId,
+                             const std::string& status, const nlohmann::json& actions,
+                             const std::string& skipReason) = 0;
+  virtual void interruptRuleRuns(const std::string& householdId) = 0;
+  virtual nlohmann::json listRuleRuns(const std::string& householdId,
+                                      const std::string& ruleId) = 0;
+
+  // Timer writes return nullopt for a storage error and false for a conflict.
+  virtual std::optional<bool> createLightTimer(const LightTimerRecord& timer) = 0;
+  virtual std::optional<bool> transitionLightTimer(const std::string& householdId,
+                                                   const std::string& id, const std::string& from,
+                                                   const std::string& to) = 0;
+  // A cutoff selects only pending timers due at or before it.
+  virtual std::optional<std::vector<LightTimerRecord>> listLightTimers(
+      const std::string& householdId, std::optional<std::int64_t> dueAt = std::nullopt) = 0;
+  virtual bool recoverLightTimers(const std::string& householdId, std::int64_t now) = 0;
+
+  virtual nlohmann::json listRooms(const std::string& householdId) = 0;
+  // Room writes return nullopt for a storage failure and false for a missing resource.
+  virtual std::optional<bool> saveRoom(const RoomRecord& room, bool creating) = 0;
+  virtual std::optional<bool> deleteRoom(const std::string& householdId, const std::string& id) = 0;
+  virtual std::optional<bool> assignDeviceRoom(const std::string& householdId,
+                                               const std::string& deviceId,
+                                               const std::optional<std::string>& roomId) = 0;
 
   virtual std::vector<DeviceRecord> listDevices(const std::string& householdId) = 0;
 
@@ -144,6 +195,23 @@ class InMemoryDatabase : public Database {
   bool claimScheduledRun(const std::string& householdId, const std::string& ruleId,
                          std::int64_t minute) override;
   bool deleteRule(const std::string& householdId, const std::string& ruleId) override;
+  std::int64_t startRuleRun(const std::string& householdId, const AutomationRule& rule,
+                            std::int64_t startedAt, std::int64_t parentRunId) override;
+  void finishRuleRun(const std::string& householdId, std::int64_t runId, const std::string& status,
+                     const nlohmann::json& actions, const std::string& skipReason) override;
+  void interruptRuleRuns(const std::string& householdId) override;
+  nlohmann::json listRuleRuns(const std::string& householdId, const std::string& ruleId) override;
+  std::optional<bool> createLightTimer(const LightTimerRecord& timer) override;
+  std::optional<bool> transitionLightTimer(const std::string& householdId, const std::string& id,
+                                           const std::string& from, const std::string& to) override;
+  std::optional<std::vector<LightTimerRecord>> listLightTimers(
+      const std::string& householdId, std::optional<std::int64_t> dueAt) override;
+  bool recoverLightTimers(const std::string& householdId, std::int64_t now) override;
+  nlohmann::json listRooms(const std::string& householdId) override;
+  std::optional<bool> saveRoom(const RoomRecord& room, bool creating) override;
+  std::optional<bool> deleteRoom(const std::string& householdId, const std::string& id) override;
+  std::optional<bool> assignDeviceRoom(const std::string& householdId, const std::string& deviceId,
+                                      const std::optional<std::string>& roomId) override;
   std::vector<DeviceRecord> listDevices(const std::string& householdId) override;
   std::optional<DeviceRecord> findDevice(const std::string& deviceId) override;
   bool saveDevice(const DeviceRecord& record) override;
@@ -163,12 +231,21 @@ class InMemoryDatabase : public Database {
   }
 
  private:
+  struct StoredRuleRun {
+    std::string householdId;
+    nlohmann::json run;
+  };
+
   mutable std::recursive_mutex mutex_;
   std::vector<SessionRecord> sessions_;
   std::vector<RuleRecord> rules_;
+  std::vector<StoredRuleRun> ruleRuns_;
+  std::vector<LightTimerRecord> lightTimers_;
+  std::int64_t nextRunId_ = 1;
   bool connected_ = false;
   std::vector<UserRecord> users_;
   std::vector<DeviceRecord> devices_;
+  std::vector<RoomRecord> rooms_;
   std::vector<nlohmann::json> events_;
 };
 

@@ -5,7 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/api/client';
 import { subscribe } from '@/api/websocket';
 import { Dashboard } from '@/components/Dashboard';
-import type { Dashboard as DashboardPayload, RuleRun, SmartSpeaker, User } from '@/types';
+import type {
+  AutomationRule,
+  Dashboard as DashboardPayload,
+  RuleRun,
+  SmartSpeaker,
+  User,
+} from '@/types';
 
 vi.mock('@/api/websocket', () => ({ subscribe: vi.fn() }));
 
@@ -18,6 +24,8 @@ const mockAdmin: User = {
 
 const initial: DashboardPayload = {
   householdId: 'home',
+  rooms: [],
+  lightTimers: [],
   devices: [
     {
       id: 'light-1',
@@ -52,8 +60,277 @@ const initial: DashboardPayload = {
 };
 
 beforeEach(() => {
+  localStorage.clear();
   vi.mocked(subscribe).mockReturnValue(vi.fn());
   vi.spyOn(api, 'getDashboard').mockResolvedValue(initial);
+});
+
+it('updates rooms and assignments through administrator controls', async () => {
+  const room = { id: 'room-1', name: 'Galley', floor: 'Downstairs', deviceIds: [] };
+  const assigned = { ...room, deviceIds: ['light-1'] };
+  const renamed = { ...assigned, name: 'Kitchen and dining' };
+  const create = vi.spyOn(api, 'createRoom').mockResolvedValue({ rooms: [room] });
+  const assign = vi.spyOn(api, 'assignDeviceRoom').mockResolvedValue({ rooms: [assigned] });
+  const update = vi.spyOn(api, 'updateRoom').mockResolvedValue({ rooms: [renamed] });
+  const remove = vi.spyOn(api, 'deleteRoom').mockResolvedValue({ rooms: [] });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const user = userEvent.setup();
+  render(<Dashboard user={mockAdmin} />);
+  expect(await screen.findByRole('heading', { name: 'Unassigned' })).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'New room' }));
+  await user.type(screen.getByRole('textbox', { name: 'Room name' }), room.name);
+  await user.type(screen.getByRole('textbox', { name: 'Floor label (optional)' }), room.floor);
+  await user.click(screen.getByRole('button', { name: 'Save room' }));
+  expect(create).toHaveBeenCalledWith(room.name, room.floor);
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Room for Kitchen' }), room.id);
+  expect(assign).toHaveBeenCalledWith('light-1', room.id);
+  const group = await screen.findByRole('region', { name: room.name });
+  expect(within(group).getByRole('heading', { name: 'Kitchen' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: room.floor })).toBeVisible();
+
+  await user.click(within(group).getByRole('button', { name: 'Edit room' }));
+  const name = screen.getByRole('textbox', { name: 'Room name' });
+  await user.clear(name);
+  await user.type(name, renamed.name);
+  await user.click(screen.getByRole('button', { name: 'Save room' }));
+  expect(update).toHaveBeenCalledWith(room.id, renamed.name, room.floor);
+  await user.click(
+    within(await screen.findByRole('region', { name: renamed.name })).getByRole('button', {
+      name: 'Delete room',
+    }),
+  );
+  expect(remove).toHaveBeenCalledWith(room.id);
+  expect(await screen.findByRole('heading', { name: 'Unassigned' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Kitchen' })).toBeVisible();
+});
+
+it('keeps pins and moves devices on live room snapshots for a member', async () => {
+  let emit!: Parameters<typeof subscribe>[0];
+  vi.mocked(subscribe).mockImplementation((onEvent) => {
+    emit = onEvent;
+    return vi.fn();
+  });
+  const user = userEvent.setup();
+  render(<Dashboard user={{ ...mockAdmin, role: 'user' }} />);
+  await user.click(await screen.findByRole('button', { name: 'Pin device Kitchen' }));
+  act(() =>
+    emit({
+      type: 'snapshot',
+      payload: {
+        ...initial,
+        rooms: [{ id: 'room-1', name: 'Galley', floor: null, deviceIds: ['light-1'] }],
+      },
+    }),
+  );
+  const room = screen.getByRole('region', { name: 'Galley' });
+  expect(within(room).getByRole('heading', { name: 'Kitchen' })).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Kitchen' })).toHaveAttribute('href', '#device-light-1');
+  expect(screen.getByRole('heading', { name: 'No floor' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: /new room|edit room|delete room/i })).toBeNull();
+  expect(screen.queryByRole('combobox', { name: 'Room for Kitchen' })).toBeNull();
+});
+
+it('lets a member turn off room and floor lights and shows which light failed', async () => {
+  let emit!: Parameters<typeof subscribe>[0];
+  vi.mocked(subscribe).mockImplementation((onEvent) => {
+    emit = onEvent;
+    return vi.fn();
+  });
+  vi.mocked(api.getDashboard).mockResolvedValue({
+    ...initial,
+    rooms: [
+      { id: 'galley', name: 'Galley', floor: 'Downstairs', deviceIds: ['light-1'] },
+      { id: 'dining', name: 'Dining room', floor: 'Downstairs', deviceIds: [] },
+    ],
+  });
+  const turnOff = vi
+    .spyOn(api, 'turnOffLightGroup')
+    .mockResolvedValueOnce({ results: [] })
+    .mockResolvedValueOnce({
+      results: [
+        { deviceId: 'light-1', name: 'Kitchen', ok: true },
+        { deviceId: 'light-2', name: 'Hall light', ok: false, error: 'device unreachable' },
+      ],
+    });
+  const user = userEvent.setup();
+  render(<Dashboard user={{ ...mockAdmin, role: 'user' }} />);
+
+  await user.click(await screen.findByRole('button', { name: 'All lights off in Dining room' }));
+  expect(turnOff).toHaveBeenLastCalledWith({ roomId: 'dining' });
+  expect(await screen.findByText('No lights in this group.')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'All lights off on floor Downstairs' }));
+  expect(turnOff).toHaveBeenLastCalledWith({ floor: 'Downstairs' });
+  expect(await screen.findByText('Hall light: device unreachable')).toBeVisible();
+
+  const light = initial.devices[0];
+  if (!light) throw new Error('Missing kitchen light fixture');
+  act(() => emit({ type: 'device_state', device: { ...light, powerOn: false } }));
+  expect(screen.getByRole('button', { name: 'Turn on' })).toBeVisible();
+});
+
+it('creates and cancels a light timer, then syncs the outcome on reconnect', async () => {
+  let emit!: Parameters<typeof subscribe>[0];
+  let reconnect!: () => void;
+  vi.mocked(subscribe).mockImplementation((onEvent, options) => {
+    emit = onEvent;
+    reconnect = options!.onReconnecting!;
+    return vi.fn();
+  });
+  const timer = {
+    id: 'timer-1',
+    deviceId: 'light-1',
+    creatorId: 'user-1',
+    deadline: Math.floor(Date.now() / 1000) + 90,
+    status: 'PENDING',
+  } as const;
+  const create = vi.spyOn(api, 'createLightTimer').mockResolvedValue(timer);
+  const cancel = vi.spyOn(api, 'cancelLightTimer').mockResolvedValue({
+    ...timer,
+    status: 'CANCELLED',
+  });
+  const user = userEvent.setup();
+  render(<Dashboard user={{ ...mockAdmin, role: 'user' }} />);
+  await user.click(await screen.findByRole('button', { name: 'Turn off in…' }));
+  const minutes = screen.getByRole('spinbutton', { name: 'Minutes' });
+  await user.clear(minutes);
+  await user.type(minutes, '2');
+  await user.click(screen.getByRole('button', { name: 'Start timer' }));
+  expect(create).toHaveBeenCalledWith('light-1', 120);
+  expect(await screen.findByText(/Turns off in 1:/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Cancel timer' }));
+  expect(cancel).toHaveBeenCalledWith('light-1', 'timer-1');
+  expect(await screen.findByText('Timer cancelled.')).toBeVisible();
+
+  act(() => reconnect());
+  act(() =>
+    emit({
+      type: 'snapshot',
+      payload: { ...initial, lightTimers: [{ ...timer, status: 'MISSED' }] },
+    }),
+  );
+  expect(screen.getByText('Timer missed while the hub was offline.')).toBeVisible();
+});
+
+it('keeps pins across reloads and reconciles them for the signed-in account', async () => {
+  let emit!: Parameters<typeof subscribe>[0];
+  vi.mocked(subscribe).mockImplementation((onEvent) => {
+    emit = onEvent;
+    return vi.fn();
+  });
+  const view = render(<Dashboard user={mockAdmin} />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Pin device Kitchen' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Pin routine Bedtime' }));
+  view.unmount();
+
+  const reloaded = render(<Dashboard user={mockAdmin} />);
+  const pinned = within(await screen.findByRole('region', { name: 'Pinned' }));
+  const shortcut = pinned.getByRole('link', { name: 'Kitchen' });
+  expect(document.getElementById(shortcut.getAttribute('href')!.slice(1))).toHaveAccessibleName(
+    'Kitchen',
+  );
+  expect(pinned.getByRole('link', { name: 'Bedtime' })).toBeVisible();
+
+  reloaded.rerender(<Dashboard user={{ ...mockAdmin, id: 'other' }} />);
+  await screen.findByRole('button', { name: 'Pin device Kitchen' });
+  expect(screen.queryByRole('region', { name: 'Pinned' })).toBeNull();
+
+  reloaded.rerender(<Dashboard user={mockAdmin} />);
+  await screen.findByRole('region', { name: 'Pinned' });
+  act(() =>
+    emit({
+      type: 'snapshot',
+      payload: {
+        ...initial,
+        devices: initial.devices.map((device) => ({ ...device, name: 'Porch' })),
+        rules: [],
+      },
+    }),
+  );
+  expect(screen.getByRole('link', { name: 'Porch' })).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'Bedtime' })).toBeNull();
+  expect(localStorage.getItem('homestr:pins:user-1')).toBe(
+    JSON.stringify({ devices: ['light-1'], rules: [] }),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Unpin device Porch' }));
+  expect(screen.queryByRole('region', { name: 'Pinned' })).toBeNull();
+});
+
+it.each(['{', 'null', '{"devices":"light-1","rules":[null]}'])(
+  'loads the dashboard with invalid pin preferences %s',
+  async (stored) => {
+    localStorage.setItem('homestr:pins:user-1', stored);
+    render(<Dashboard user={mockAdmin} />);
+    expect(await screen.findByRole('button', { name: 'Pin device Kitchen' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Pinned' })).toBeNull();
+  },
+);
+
+it('shows live automatic run history and expands failures, skips, and interrupted runs', async () => {
+  let emit!: Parameters<typeof subscribe>[0];
+  vi.mocked(subscribe).mockImplementation((onEvent) => {
+    emit = onEvent;
+    return vi.fn();
+  });
+  render(<Dashboard user={mockAdmin} />);
+  const card = (await screen.findByText('Scheduled', { selector: 'strong' })).closest('li')!;
+  expect(within(card).getByText('Last run: No runs yet')).toBeInTheDocument();
+  const scheduled = initial.rules.find((rule) => rule.id === 'r3')!;
+  const failedRun = {
+    id: '2',
+    ruleId: scheduled.id,
+    triggerType: 'SCHEDULE' as const,
+    trigger: scheduled.trigger,
+    startedAt: 1_800_000_000,
+    parentRunId: null,
+    status: 'FAILED' as const,
+    actions: [
+      {
+        ruleId: scheduled.id,
+        ruleName: scheduled.name,
+        deviceId: 'light-1',
+        command: 'turnOff',
+        succeeded: false,
+        error: 'Light unreachable',
+      },
+    ],
+  };
+  act(() =>
+    emit({
+      type: 'snapshot',
+      payload: {
+        ...initial,
+        rules: [
+          {
+            ...scheduled,
+            condition: { deviceId: 'removed-light', attribute: 'powerOn', equals: true },
+            recentRuns: [
+              failedRun,
+              {
+                ...failedRun,
+                id: '1',
+                status: 'SKIPPED',
+                actions: [],
+                skipReason: 'Condition source device was removed.',
+              },
+              { ...failedRun, id: '0', status: 'INCOMPLETE', actions: [] },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  const lastRun = within(card).getByText(/Last run.*Scheduled.*Failed/);
+  await userEvent.click(lastRun);
+  expect(lastRun.parentElement).toHaveAttribute('open');
+  expect(within(card).getByText(/Kitchen.*Failed.*Light unreachable/)).toBeVisible();
+  expect(within(card).getByText('Condition source missing (removed-light)')).toBeVisible();
+  await userEvent.click(within(card).getByText('Earlier runs'));
+  await userEvent.click(within(card).getByText(/Scheduled.*Skipped/));
+  expect(within(card).getByText('Condition source device was removed.')).toBeVisible();
+  const earlier = within(card).getByText(/Scheduled.*Incomplete/);
+  await userEvent.click(earlier);
+  expect(earlier.parentElement).toHaveAttribute('open');
+  expect(within(card).getByText('The hub stopped before recording the results.')).toBeVisible();
 });
 
 describe('ESPHome speakers', () => {
@@ -221,6 +498,65 @@ describe('dashboard routines', () => {
     expect(activity).toHaveBeenCalledWith('light-1');
   });
 
+  it('previews saved actions in order without sending requests, then runs from the card', async () => {
+    let reconnect!: () => void;
+    vi.mocked(subscribe).mockImplementation((_, options) => {
+      reconnect = () => options?.onReconnecting?.();
+      return vi.fn();
+    });
+    const firstDevice = initial.devices[0]!;
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...initial,
+      devices: [
+        firstDevice,
+        { ...firstDevice, id: 'porch', name: 'Porch', status: 'OFFLINE', powerOn: false },
+      ],
+      rules: initial.rules.map((rule) =>
+        rule.id === 'r1'
+          ? {
+              ...rule,
+              actions: [
+                { deviceId: 'porch', command: 'turnOff', params: {} },
+                { deviceId: 'light-1', command: 'setBrightness', params: { level: 25 } },
+                { deviceId: 'removed', command: 'turnOn', params: {} },
+              ],
+            }
+          : rule,
+      ),
+    });
+    const run = vi.spyOn(api, 'triggerRule').mockResolvedValue({
+      fired: ['r1'],
+      actions: [],
+      truncated: false,
+    });
+    const command = vi.spyOn(api, 'sendCommand');
+    const activity = vi.spyOn(api, 'getDeviceActivity');
+
+    render(<Dashboard user={mockAdmin} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Preview Bedtime' }));
+    const preview = within(screen.getByRole('region', { name: 'Preview Bedtime' }));
+    expect(preview.getByText(/dashboard snapshot/i)).toBeVisible();
+    const rows = preview.getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent(/Porch.*Turn off.*Off.*Offline/);
+    expect(rows[1]).toHaveTextContent(/Kitchen.*Set brightness.*Level: 25.*On.*80%/);
+    expect(rows[2]).toHaveTextContent(/removed.*Turn on.*Missing device/);
+    act(() => reconnect());
+    expect(rows[1]).toHaveTextContent('May be outdated');
+    expect(screen.queryByRole('button', { name: 'Preview Scheduled' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Preview Paused' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Close preview for Bedtime' }));
+    expect(screen.queryByRole('region', { name: 'Preview Bedtime' })).toBeNull();
+    expect(api.getDashboard).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+    expect(activity).not.toHaveBeenCalled();
+    expect(screen.getAllByText('Last run: No runs yet')).toHaveLength(3);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run Bedtime' }));
+    expect(run).toHaveBeenCalledExactlyOnceWith('r1');
+  });
+
   it('runs an enabled manual routine and refreshes the device state', async () => {
     vi.spyOn(api, 'triggerRule').mockResolvedValue({
       fired: ['r1'],
@@ -368,6 +704,43 @@ describe('connection status', () => {
 });
 
 describe('automatic routine summaries', () => {
+  it('shows the solar offset, local daylight time, and the empty search window', async () => {
+    let emit!: Parameters<typeof subscribe>[0];
+    vi.mocked(subscribe).mockImplementation((onEvent) => {
+      emit = onEvent;
+      return vi.fn();
+    });
+    const rule: AutomationRule = {
+      ...initial.rules[2]!,
+      trigger: {
+        timezone: 'America/Los_Angeles',
+        solar: {
+          event: 'sunset',
+          offsetMinutes: -20,
+          weekdays: [0, 6],
+          latitude: 34.0522,
+          longitude: -118.2437,
+        },
+      },
+      nextRunAt: '2026-03-08T01:34:00Z',
+    };
+    vi.mocked(api.getDashboard).mockResolvedValue({ ...initial, rules: [rule] });
+    render(<Dashboard user={mockAdmin} />);
+    expect(await screen.findByText('20 min before sunset')).toBeInTheDocument();
+    expect(screen.getByText(/Next run:.*5:34.*America\/Los_Angeles/)).toBeInTheDocument();
+    act(() =>
+      emit({
+        type: 'snapshot',
+        payload: { ...initial, rules: [{ ...rule, nextRunAt: '2026-03-09T01:35:00Z' }] },
+      }),
+    );
+    expect(screen.getByText(/Next run:.*6:35.*America\/Los_Angeles/)).toBeInTheDocument();
+    act(() =>
+      emit({ type: 'snapshot', payload: { ...initial, rules: [{ ...rule, nextRunAt: null }] } }),
+    );
+    expect(screen.getByText('No matching sunset in the next 366 days')).toBeInTheDocument();
+  });
+
   it('shows the next scheduled run in the configured timezone', async () => {
     vi.mocked(api.getDashboard).mockResolvedValue({
       ...initial,

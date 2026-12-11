@@ -202,6 +202,28 @@ TEST(InMemoryDatabaseConnectionTest, ConnectIsIdempotent) {
   EXPECT_TRUE(database.isConnected());
 }
 
+TEST_F(InMemoryDatabaseTest, RoomAssignmentIsScopedAndSurvivesDeviceStateWrites) {
+  auto light = makeDeviceRecord();
+  ASSERT_TRUE(database_.saveDevice(light));
+  ASSERT_EQ(database_.saveRoom({"kitchen", "house-1", "Kitchen", "Ground", {}}, true), true);
+  ASSERT_EQ(database_.saveRoom({"hallway", "house-1", "Hallway", std::nullopt, {}}, true), true);
+  ASSERT_EQ(database_.saveRoom({"other", "house-2", "Other", std::nullopt, {}}, true), true);
+  EXPECT_EQ(database_.assignDeviceRoom("house-2", light.id, "other"), false);
+  EXPECT_EQ(database_.assignDeviceRoom("house-1", light.id, "other"), false);
+  ASSERT_EQ(database_.assignDeviceRoom("house-1", light.id, "kitchen"), true);
+  light.powerOn = false;
+  ASSERT_TRUE(database_.saveDevice(light));
+  EXPECT_EQ(database_.listRooms("house-1").at(0).at("deviceIds"), nlohmann::json::array({light.id}));
+  ASSERT_EQ(database_.assignDeviceRoom("house-1", light.id, "hallway"), true);
+  EXPECT_TRUE(database_.listRooms("house-1").at(0).at("deviceIds").empty());
+  EXPECT_EQ(database_.listRooms("house-1").at(1).at("deviceIds"), nlohmann::json::array({light.id}));
+  ASSERT_EQ(database_.deleteRoom("house-1", "hallway"), true);
+  const auto saved = database_.findDevice(light.id);
+  ASSERT_TRUE(saved);
+  EXPECT_FALSE(saved->roomId);
+  EXPECT_FALSE(saved->powerOn);
+}
+
 TEST_F(InMemoryDatabaseTest, FindUserByEmailReturnsTheStoredRecord) {
   database_.addUser(makeUserRecord("ada@homestr.local", "admin"));
 

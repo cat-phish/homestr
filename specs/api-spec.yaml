@@ -125,6 +125,168 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /rooms:
+    post:
+      tags: [Dashboard]
+      summary: Create a room in the hub's household
+      operationId: createRoom
+      requestBody:
+        $ref: '#/components/requestBodies/RoomLabels'
+      responses:
+        '201':
+          $ref: '#/components/responses/RoomLayout'
+        '400':
+          description: Invalid room labels
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Administrator permission required
+        '503':
+          description: Room storage is unavailable
+
+  /rooms/{roomId}:
+    parameters:
+      - in: path
+        name: roomId
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [Dashboard]
+      summary: Update a room's name and floor label
+      operationId: updateRoom
+      requestBody:
+        $ref: '#/components/requestBodies/RoomLabels'
+      responses:
+        '200':
+          $ref: '#/components/responses/RoomLayout'
+        '400':
+          description: Invalid room labels
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Administrator permission required
+        '404':
+          description: Room not found in the hub's household
+        '503':
+          description: Room storage is unavailable
+    delete:
+      tags: [Dashboard]
+      summary: Delete a room and unassign its devices
+      operationId: deleteRoom
+      responses:
+        '200':
+          $ref: '#/components/responses/RoomLayout'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Administrator permission required
+        '404':
+          description: Room not found in the hub's household
+        '503':
+          description: Room storage is unavailable
+
+  /light-groups/off:
+    post:
+      tags: [Devices]
+      summary: Turn off every light in a room or on a named floor
+      description: |
+        Available to any signed-in household member. The hub resolves current
+        membership by room ID or exact floor label and audits each light command
+        under the signed-in user. Unassigned devices are outside these groups.
+        A group with no matching lights returns an empty results array.
+      operationId: turnOffLightGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [roomId]
+                  properties:
+                    roomId:
+                      type: string
+                      minLength: 1
+                      maxLength: 36
+                - type: object
+                  additionalProperties: false
+                  required: [floor]
+                  properties:
+                    floor:
+                      type: string
+                      minLength: 1
+                      maxLength: 100
+                      description: Leading and trailing whitespace is trimmed before matching.
+      responses:
+        '200':
+          description: Outcome of each attempted command, including failures
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [deviceId, name, ok]
+                      properties:
+                        deviceId:
+                          type: string
+                        name:
+                          type: string
+                        ok:
+                          type: boolean
+                        error:
+                          type: string
+                          description: Present for failed commands
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: Room storage is unavailable. No commands were sent.
+
+  /devices/{deviceId}/room:
+    parameters:
+      - in: path
+        name: deviceId
+        required: true
+        schema:
+          type: string
+    put:
+      tags: [Devices]
+      summary: Assign a device to a room or clear its assignment
+      operationId: assignDeviceRoom
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roomId]
+              properties:
+                roomId:
+                  type: string
+                  nullable: true
+                  description: A room ID in the same household. Null unassigns the device.
+      responses:
+        '200':
+          $ref: '#/components/responses/RoomLayout'
+        '400':
+          description: Invalid room ID
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Administrator permission required
+        '404':
+          description: Device or room not found in the hub's household
+        '503':
+          description: Room storage is unavailable
+
   /devices:
     get:
       tags: [Devices]
@@ -350,6 +512,74 @@ paths:
         '503':
           $ref: '#/components/responses/StorageUnavailable'
 
+  /devices/{deviceId}/timer:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      tags: [Devices]
+      summary: Schedule a one-shot light shutoff
+      description: An existing pending or claimed timer must finish or be cancelled first.
+      operationId: createLightTimer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [durationSeconds]
+              properties:
+                durationSeconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 86400
+      responses:
+        '201':
+          description: Timer saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LightTimer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The light already has an active timer
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /devices/{deviceId}/timer/{timerId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+      - name: timerId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Devices]
+      summary: Cancel a pending light timer as its creator or a household admin
+      operationId: cancelLightTimer
+      responses:
+        '200':
+          description: Timer cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LightTimer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The timer is no longer pending
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
   /devices/{deviceId}/commands:
     parameters:
       - $ref: '#/components/parameters/DeviceId'
@@ -440,9 +670,9 @@ paths:
       description: |
         Persists the rule and its ordered actions atomically for the loaded
         household before returning success. Failed writes leave no partial rule.
-        Validates trigger configuration: five numeric cron fields plus an optional
-        IANA timezone (default UTC), or a registered source device and typed
-        state condition. Invalid triggers return 400.
+        Validates trigger configuration for cron schedules, solar schedules, and
+        device-state triggers, and any optional rule condition. Invalid triggers
+        and conditions return 400.
       operationId: createRule
       requestBody:
         required: true
@@ -489,7 +719,8 @@ paths:
       tags: [Rules]
       summary: Edit a saved rule
       description: |
-        Replaces the name, trigger, and ordered actions atomically.
+        Replaces the name, trigger, optional condition, and ordered actions
+        atomically. Omit the condition or send null to clear it.
         The path identifies the rule. The enabled state and prior scheduled
         run claim are preserved. Connected dashboards receive a new snapshot.
       operationId: updateRule
@@ -508,7 +739,9 @@ paths:
                   type: string
                   enum: [SCHEDULE, DEVICE_STATE, MANUAL]
                 trigger:
-                  type: object
+                  $ref: '#/components/schemas/RuleTrigger'
+                condition:
+                  $ref: '#/components/schemas/RuleCondition'
                 actions:
                   type: array
                   items:
@@ -638,8 +871,8 @@ paths:
 
           * `{"type":"snapshot","payload":<Dashboard>}` once on every connect,
             including each reconnect. Clients rely on it to resynchronize after
-            missing `device_state` frames while disconnected. Also sent after a
-            device is removed.
+            missing updates while disconnected. Also sent after routine runs
+            are recorded or the device list, routine list, or room layout changes.
           * `{"type":"device_state","device":<Device>}` on every state change
           * `{"type":"pong"}` in reply to the client's `ping` keep-alive
 
@@ -680,7 +913,33 @@ components:
         type: string
         format: uuid
 
+  requestBodies:
+    RoomLabels:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name:
+                type: string
+                minLength: 1
+                maxLength: 100
+                description: Room name, trimmed before validation
+              floor:
+                type: string
+                nullable: true
+                maxLength: 100
+                description: Optional floor label. Omitted, blank, or null clears it.
   responses:
+    RoomLayout:
+      description: Current room layout after the change
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RoomLayout'
+
     BadRequest:
       description: Malformed body or missing required field
       content:
@@ -989,29 +1248,192 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: Next scheduled occurrence in UTC; null if disabled. Present for schedules.
+          description: >-
+            Next scheduled occurrence in UTC. Present for schedules and null if
+            disabled or if no solar event matches within the next 366 days.
+        recentRuns:
+          type: array
+          maxItems: 10
+          nullable: true
+          readOnly: true
+          description: Newest dispatch first. Null indicates history could not be read.
+          items:
+            $ref: '#/components/schemas/AutomationRun'
         trigger:
-          type: object
-          description: |
-            Shape depends on triggerType:
-              * SCHEDULE -- {"cron":"0 22 * * *","timezone":"America/Los_Angeles"}.
-                Five numeric fields, Sunday=0. Missing timezone defaults to UTC.
-                Both day fields must match. Missed runs and nonexistent DST times
-                are skipped; repeated local minutes run only on their first occurrence.
-              * DEVICE_STATE -- {"deviceId":"...","attribute":"powerOn","equals":true}.
-                Fires on entering the matching value. Supported attributes depend
-                on the source device type. Without equals, watch attribute changes;
-                without attribute, watch any device change.
-              * MANUAL -- {}.
-          additionalProperties: true
+          $ref: '#/components/schemas/RuleTrigger'
+        condition:
+          $ref: '#/components/schemas/RuleCondition'
         actions:
           type: array
           items:
             $ref: '#/components/schemas/RuleAction'
 
+    RuleTrigger:
+      type: object
+      description: |
+        Shape depends on triggerType:
+          * SCHEDULE with cron -- {"cron":"0 22 * * *","timezone":"America/Los_Angeles"}.
+            Five numeric fields, Sunday=0. Missing timezone defaults to UTC.
+            Both day fields must match. Missed runs and nonexistent DST times
+            are skipped; repeated local minutes run only on their first occurrence.
+          * SCHEDULE with solar -- requires an IANA timezone and a solar object.
+            The cron field must be absent. The weekday filter uses the unshifted
+            event date in the configured timezone. Dates without the event are
+            skipped. The offset is applied as elapsed minutes and the result
+            is rounded to the nearest UTC minute. Missed runs are skipped.
+          * DEVICE_STATE -- {"deviceId":"...","attribute":"powerOn","equals":true}.
+            Fires on entering the matching value. Supported attributes depend
+            on the source device type. Without equals, watch attribute changes;
+            without attribute, watch any device change.
+          * MANUAL -- {}.
+      additionalProperties: true
+      properties:
+        timezone:
+          type: string
+          description: IANA timezone. Required for solar schedules, optional for cron schedules.
+        solar:
+          type: object
+          required: [event, offsetMinutes, weekdays, latitude, longitude]
+          properties:
+            event:
+              type: string
+              enum: [sunrise, sunset]
+            offsetMinutes:
+              type: integer
+              minimum: -1440
+              maximum: 1440
+            weekdays:
+              type: array
+              minItems: 1
+              uniqueItems: true
+              items:
+                type: integer
+                minimum: 0
+                maximum: 6
+            latitude:
+              type: number
+              minimum: -90
+              maximum: 90
+            longitude:
+              type: number
+              minimum: -180
+              maximum: 180
+
+    RuleCondition:
+      type: object
+      nullable: true
+      required: [deviceId, attribute, equals]
+      description: |
+        Optional for SCHEDULE and DEVICE_STATE. The hub checks the latest
+        snapshot once after the trigger matches and before the first action.
+        The source device must be registered when saving the condition and
+        online at dispatch. A missing device, unavailable state, or unequal
+        value skips the run and consumes a scheduled occurrence.
+      properties:
+        deviceId:
+          type: string
+          format: uuid
+        attribute:
+          type: string
+          enum: [powerOn, status, brightness, color, connected, volume, playbackState]
+        equals:
+          description: Value type and allowed range depend on the device property.
+          oneOf:
+            - type: boolean
+            - type: integer
+              minimum: 0
+              maximum: 100
+            - type: string
+              pattern: '^#[0-9a-fA-F]{6}$'
+            - type: string
+              enum: [ONLINE, OFFLINE, ERROR, PLAYING, PAUSED, STOPPED]
+
+    AutomationRun:
+      type: object
+      required: [id, ruleId, triggerType, trigger, startedAt, status, parentRunId, actions]
+      properties:
+        id:
+          type: string
+          description: Database identifier encoded as a string.
+        ruleId:
+          type: string
+        triggerType:
+          type: string
+          enum: [SCHEDULE, DEVICE_STATE, MANUAL]
+        trigger:
+          type: object
+          description: Trigger configuration at dispatch.
+          additionalProperties: true
+        startedAt:
+          type: integer
+          format: int64
+          description: UTC epoch seconds at the start of dispatch.
+        status:
+          type: string
+          enum: [RUNNING, SUCCEEDED, FAILED, TRUNCATED, INCOMPLETE, SKIPPED]
+        skipReason:
+          type: string
+          nullable: true
+          description: Why the condition prevented the run. Null for other outcomes.
+        parentRunId:
+          type: string
+          nullable: true
+          description: Run that caused this device-state trigger, when recorded.
+        actions:
+          type: array
+          description: Ordered outcomes for this run. Written when dispatch finishes.
+          items:
+            $ref: '#/components/schemas/RuleActionOutcome'
+
+    LightTimer:
+      type: object
+      required: [id, deviceId, creatorId, deadline, status]
+      properties:
+        id:
+          type: string
+        deviceId:
+          type: string
+        creatorId:
+          type: string
+        deadline:
+          type: integer
+          format: int64
+          description: UTC deadline in Unix seconds, calculated by the hub
+        status:
+          type: string
+          enum: [PENDING, CLAIMED, CANCELLED, SUCCEEDED, FAILED, MISSED, UNKNOWN]
+
+    Room:
+      type: object
+      required: [id, name, floor, deviceIds]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        floor:
+          type: string
+          nullable: true
+        deviceIds:
+          type: array
+          items:
+            type: string
+
+    RoomLayout:
+      type: object
+      required: [rooms]
+      properties:
+        rooms:
+          type: array
+          nullable: true
+          description: Rooms in the hub's household. Null if storage cannot be read.
+          items:
+            $ref: '#/components/schemas/Room'
+
     Dashboard:
       type: object
-      required: [householdId, devices, rules]
+      description: The WebUI uses these devices and saved rules to preview manual routines locally.
+      required: [householdId, devices, rules, lightTimers, rooms]
       properties:
         householdId:
           type: string
@@ -1024,3 +1446,15 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AutomationRule'
+        rooms:
+          type: array
+          nullable: true
+          description: Rooms in the hub's household. Null if storage cannot be read.
+          items:
+            $ref: '#/components/schemas/Room'
+        lightTimers:
+          type: array
+          nullable: true
+          description: Latest timer for each light that has had a timer. Null if storage cannot be read.
+          items:
+            $ref: '#/components/schemas/LightTimer'

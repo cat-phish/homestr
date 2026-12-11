@@ -210,11 +210,13 @@ isolation and device assignment into separate tasks.
 **Size: M · Importance: Medium · Status: In progress**
 
 **Delivered:** Each device card shows its latest 20 command and rename attempts
-with time, actor, and outcome. Manual runs show individual command results,
-including follow-on actions.
+with time, actor, and outcome. Each routine shows its ten latest runs, including
+automatic runs and ordered action results. Follow-on runs record which run
+caused them. An interruption during dispatch is visible after a hub restart.
+The Run button still shows immediate results for the whole chain.
 
-**Remaining:** Add longer history and summaries for automatic runs if needed.
-Per-user access to activity follows the device permissions model.
+**Remaining:** Per-user access to activity follows the device permissions model
+in item 7.
 
 ### 9. Run named scenes with one click
 
@@ -311,6 +313,54 @@ across an upgrade, and Hue and speaker operation on Unraid.
 
 **Dependencies:** Verify the desktop Compose discovery and speaker workflow
 first. Confirm the Unraid host architecture and network setup before packaging.
+
+## Dashboard pins
+
+**Done** — Pin devices and routines to jump to their controls from the dashboard.
+Pins are saved per account in the current browser.
+
+## Manual routine preview
+
+**Done** — Preview a saved manual routine's commands in order, with parameters
+and target states from the dashboard. Missing, unavailable, and potentially
+outdated device states are flagged before Run.
+
+## One-shot light timers
+
+**Done** — Schedule a light to turn off from its device card. The hub saves one
+active timer per light and runs it with the dashboard closed. The creator or an
+admin can cancel before the hub claims it. The device card shows whether the
+timer finished, failed, was cancelled, was missed during downtime, or has an
+unknown outcome after restart.
+
+## Sunrise and sunset routines
+
+**Done** — Set a routine to run at sunrise or sunset, or a chosen number of
+minutes before or after it. Select the weekdays of the solar event and enter
+the location and timezone. The dashboard shows the event, offset, and next
+run in that timezone. The hub skips dates when the event does not occur.
+
+## Conditional routines
+
+**Done** — Add one device-property condition to a scheduled or device-state
+routine. For example, a 10 p.m. hallway routine can turn off the light only
+if it is on. The hub checks its latest snapshot when the trigger matches.
+History explains why a run was skipped, and the editor can replace or clear
+the condition if its device is removed.
+
+## Rooms and dashboard grouping
+
+**Done** — Assign registered devices to household rooms, with an optional floor
+label for each room. Any member can see the layout and use pinned shortcuts.
+Administrators can create, edit, and delete rooms, and move devices between
+them. Deleting a room returns its devices to **Unassigned** and preserves
+routine references.
+
+## Room and floor light controls
+
+**Done** — Use **All lights off** on a room or named floor. The hub uses the
+current layout, turns off each light, and records the signed-in user's action.
+The dashboard reports the outcome and names any lights that failed.
 
 ## Suggested delivery order
 

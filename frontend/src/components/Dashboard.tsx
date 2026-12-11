@@ -4,24 +4,81 @@ import { api, ApiError } from '@/api/client';
 import { subscribe } from '@/api/websocket';
 import { DeviceCard } from '@/components/DeviceCard';
 import { DeviceDiscovery } from '@/components/DeviceDiscovery';
+import { LightGroupControl } from '@/components/LightGroupControl';
+import { LightTimerControls } from '@/components/LightTimerControls';
+import { RoomForm } from '@/components/RoomForm';
 import { RuleForm } from '@/components/RuleForm';
-import { commandLabel } from '@/utils/commandLabel';
-import { nextRunLabel, stateTriggerLabel } from '@/utils/triggers';
-import { isSpeaker } from '@/types';
-import type { AutomationRule, Device, RuleRun, ServerEvent, User } from '@/types';
+import { RoutineHistory, RuleActionResults } from '@/components/RoutineHistory';
+import { RoutinePreview } from '@/components/RoutinePreview';
+import {
+  conditionLabel,
+  nextRunLabel,
+  solarScheduleLabel,
+  stateTriggerLabel,
+} from '@/utils/triggers';
+import { isLight, isSpeaker } from '@/types';
+import type {
+  AutomationRule,
+  Device,
+  LightTimer,
+  Room,
+  RoomLayout,
+  RuleRun,
+  ServerEvent,
+  User,
+} from '@/types';
 
 interface Props {
   user: User;
 }
 
+interface Pins {
+  devices: string[];
+  rules: string[];
+}
+
+function readPinIds(value: unknown): string[] {
+  return Array.isArray(value)
+    ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+    : [];
+}
+
+function readPins(key: string): Pins {
+  try {
+    const stored = localStorage.getItem(key);
+    const value: unknown = stored ? JSON.parse(stored) : null;
+    if (typeof value === 'object' && value !== null) {
+      return {
+        devices: readPinIds('devices' in value ? value.devices : undefined),
+        rules: readPinIds('rules' in value ? value.rules : undefined),
+      };
+    }
+  } catch {
+    // A damaged preference or blocked storage is equivalent to no saved pins.
+  }
+  return { devices: [], rules: [] };
+}
+
 export function Dashboard({ user }: Props) {
+  return <AccountDashboard key={user.id} user={user} />;
+}
+
+function AccountDashboard({ user }: Props) {
+  const pinKey = `homestr:pins:${user.id}`;
+  const [pins, setPins] = useState(() => readPins(pinKey));
   const [devices, setDevices] = useState<Device[]>([]);
   const [rules, setRules] = useState<AutomationRule[]>([]);
+  const [lightTimers, setLightTimers] = useState<LightTimer[] | null>(null);
+  const [rooms, setRooms] = useState<Room[] | null>(null);
+  const [roomEditor, setRoomEditor] = useState<Room | 'new' | null>(null);
+  const [pendingRoom, setPendingRoom] = useState(false);
+  const roomSnapshot = useRef(0);
   const [householdId, setHouseholdId] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
 
   const [message, setMessage] = useState<string | null>(null);
   const [editor, setEditor] = useState<AutomationRule | 'new' | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<{ ruleId: string; result: RuleRun } | null>(null);
   const [discoveringDevices, setDiscoveringDevices] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -31,6 +88,37 @@ export function Dashboard({ user }: Props) {
   const speakerCommands = useRef(new Set<string>());
   const liveSpeakers = useRef(new Map<string, Device>());
   const ruleBusy = useRef(false);
+
+  useEffect(() => {
+    if (!householdId) return;
+    const currentPins = {
+      devices: pins.devices.filter((id) => devices.some((device) => device.id === id)),
+      rules: pins.rules.filter((id) => rules.some((rule) => rule.id === id)),
+    };
+    if (
+      currentPins.devices.length !== pins.devices.length ||
+      currentPins.rules.length !== pins.rules.length
+    ) {
+      setPins(currentPins);
+    }
+  }, [devices, rules, householdId, pins]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(pinKey, JSON.stringify(pins));
+    } catch {
+      // Pins remain available in memory when browser storage is blocked.
+    }
+  }, [pinKey, pins]);
+
+  const togglePin = (kind: keyof Pins, id: string): void => {
+    setPins((current) => ({
+      ...current,
+      [kind]: current[kind].includes(id)
+        ? current[kind].filter((entry) => entry !== id)
+        : [...current[kind], id],
+    }));
+  };
 
   const replaceDevice = useCallback((updated: Device): void => {
     setDevices((current) => current.map((device) => (device.id === updated.id ? updated : device)));
@@ -47,6 +135,8 @@ export function Dashboard({ user }: Props) {
           setHouseholdId(dashboard.householdId);
           setDevices(dashboard.devices);
           setRules(dashboard.rules);
+          setLightTimers(dashboard.lightTimers);
+          setRooms(dashboard.rooms);
           setLoading(false);
         }
       })
@@ -76,6 +166,17 @@ export function Dashboard({ user }: Props) {
           setHouseholdId(event.payload.householdId);
           setDevices(event.payload.devices);
           setRules(event.payload.rules);
+          setLightTimers(event.payload.lightTimers);
+          roomSnapshot.current += 1;
+          setRooms(event.payload.rooms);
+          setRoomEditor((entry) =>
+            entry &&
+            entry !== 'new' &&
+            event.payload.rooms &&
+            !event.payload.rooms.some((room) => room.id === entry.id)
+              ? null
+              : entry,
+          );
         } else if (event.type === 'device_state') {
           if (isSpeaker(event.device)) {
             liveSpeakers.current.set(event.device.id, event.device);
@@ -97,6 +198,15 @@ export function Dashboard({ user }: Props) {
       unsubscribe();
     };
   }, [replaceDevice]);
+
+  const updateLightTimer = (previous: LightTimer | undefined, updated: LightTimer): void => {
+    setLightTimers((current) => {
+      if (!current || current.find((timer) => timer.deviceId === updated.deviceId) !== previous) {
+        return current;
+      }
+      return [...current.filter((timer) => timer.deviceId !== updated.deviceId), updated];
+    });
+  };
 
   const handleCommand = useCallback(
     (deviceId: string, command: string, params: Record<string, unknown> = {}): void => {
@@ -278,13 +388,107 @@ export function Dashboard({ user }: Props) {
     setMessage(`Device "${device.name}" registered successfully.`);
   };
 
+  const changeRoomLayout = async (write: () => Promise<RoomLayout>): Promise<boolean> => {
+    const before = roomSnapshot.current;
+    setPendingRoom(true);
+    setError(null);
+    try {
+      const layout = await write();
+      if (roomSnapshot.current === before) setRooms(layout.rooms);
+      return true;
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : 'Could not save the room layout');
+      return false;
+    } finally {
+      setPendingRoom(false);
+    }
+  };
+
+  const availableRooms = [...(rooms ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const roomsByFloor = new Map<string | null, Room[]>();
+  const deviceRooms = new Map<string, string>();
+  for (const room of availableRooms) {
+    const floor = roomsByFloor.get(room.floor) ?? [];
+    floor.push(room);
+    roomsByFloor.set(room.floor, floor);
+    for (const deviceId of room.deviceIds) deviceRooms.set(deviceId, room.id);
+  }
+  const devicesByRoom = new Map<string | null, Device[]>();
+  for (const device of devices) {
+    const roomId = deviceRooms.get(device.id) ?? null;
+    const group = devicesByRoom.get(roomId) ?? [];
+    group.push(device);
+    devicesByRoom.set(roomId, group);
+  }
+  const floors = [...roomsByFloor].sort(([a], [b]) =>
+    a === null ? 1 : b === null ? -1 : a.localeCompare(b),
+  );
+  const canManageRooms = user.role === 'admin' && rooms !== null;
+
+  const renderDevices = (group: Device[]) => (
+    <div className="dashboard__devices">
+      {group.map((device) => {
+        const timer = lightTimers?.find((entry) => entry.deviceId === device.id);
+        return (
+          <DeviceCard
+            key={device.id}
+            device={device}
+            pinned={pins.devices.includes(device.id)}
+            onTogglePin={() => togglePin('devices', device.id)}
+            stale={stale}
+            pending={pendingSpeakers.has(device.id)}
+            onCommand={
+              isSpeaker(device) && device.driver === 'esphome'
+                ? handleSpeakerCommand
+                : handleCommand
+            }
+            {...adminActions}
+          >
+            {canManageRooms && availableRooms.length > 0 && (
+              <label className="device-card__room">
+                Room
+                <select
+                  aria-label={`Room for ${device.name}`}
+                  value={deviceRooms.get(device.id) ?? ''}
+                  disabled={pendingRoom}
+                  onChange={(event) => {
+                    const roomId = event.target.value || null;
+                    void changeRoomLayout(() => api.assignDeviceRoom(device.id, roomId));
+                  }}
+                >
+                  <option value="">Unassigned</option>
+                  {availableRooms.map((room) => (
+                    <option key={room.id} value={room.id}>
+                      {room.floor ? `${room.name} (${room.floor})` : room.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {isLight(device) && (
+              <LightTimerControls
+                deviceId={device.id}
+                timer={timer}
+                unavailable={stale || lightTimers === null}
+                canCancel={user.role === 'admin' || timer?.creatorId === user.id}
+                onUpdate={updateLightTimer}
+              />
+            )}
+          </DeviceCard>
+        );
+      })}
+    </div>
+  );
+
   const routineDevices = devices.filter(
     (device) => device.type !== 'generic' || device.driver !== 'hue-bridge',
   );
 
+  const pinnedDevices = devices.filter((device) => pins.devices.includes(device.id));
+  const pinnedRules = rules.filter((rule) => pins.rules.includes(rule.id));
+
   return (
     <main className="dashboard">
-      <h2>Devices</h2>
       {error !== null && <p role="alert">{error}</p>}
       {message !== null && <p role="status">{message}</p>}
       {loading && <p role="status">Loading dashboard…</p>}
@@ -293,25 +497,125 @@ export function Dashboard({ user }: Props) {
           Reconnecting to the hub… Device states may be outdated.
         </p>
       )}
-      <div className="dashboard__devices-header">
-        {devices.length === 0 ? (
-          !loading && <p>No devices registered yet.</p>
-        ) : (
-          <section className="dashboard__devices">
-            {devices.map((device) => (
-              <DeviceCard
-                key={device.id}
-                device={device}
-                stale={stale}
-                pending={pendingSpeakers.has(device.id)}
-                onCommand={
-                  isSpeaker(device) && device.driver === 'esphome'
-                    ? handleSpeakerCommand
-                    : handleCommand
-                }
-                {...adminActions}
-              />
+      {(pinnedDevices.length > 0 || pinnedRules.length > 0) && (
+        <section aria-labelledby="pinned-title">
+          <h2 id="pinned-title">Pinned</h2>
+          <ul>
+            {pinnedDevices.map((device) => (
+              <li key={`device-${device.id}`}>
+                <a href={`#device-${device.id}`}>{device.name}</a>
+              </li>
             ))}
+            {pinnedRules.map((rule) => (
+              <li key={`routine-${rule.id}`}>
+                <a href={`#routine-${rule.id}`}>{rule.name}</a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <div className="dashboard__section-heading">
+        <h2>Devices</h2>
+        {canManageRooms && (
+          <button
+            type="button"
+            disabled={pendingRoom || roomEditor !== null}
+            onClick={() => setRoomEditor('new')}
+          >
+            New room
+          </button>
+        )}
+      </div>
+      {canManageRooms && roomEditor === 'new' && (
+        <RoomForm
+          room={undefined}
+          busy={pendingRoom}
+          onCancel={() => setRoomEditor(null)}
+          onSave={(name, floor) => {
+            void changeRoomLayout(() => api.createRoom(name, floor)).then((saved) => {
+              if (saved) setRoomEditor(null);
+            });
+          }}
+        />
+      )}
+      <div className="dashboard__devices-header">
+        {!loading && rooms === null && <p role="status">Room layout unavailable.</p>}
+        {!loading && devices.length === 0 && <p>No devices registered yet.</p>}
+        {floors.map(([floor, floorRooms]) => (
+          <section
+            key={floor === null ? 'no-floor' : `floor-${floor}`}
+            className="dashboard__floor"
+          >
+            <div className="dashboard__section-heading">
+              <h3>{floor ?? 'No floor'}</h3>
+              {floor !== null && (
+                <LightGroupControl group={{ floor }} location={`on floor ${floor}`} />
+              )}
+            </div>
+            {floorRooms.map((room) => (
+              <section
+                key={room.id}
+                aria-labelledby={`room-${room.id}`}
+                className="dashboard__room"
+              >
+                <div className="dashboard__section-heading">
+                  <h4 id={`room-${room.id}`}>{room.name}</h4>
+                  <div className="room-actions">
+                    <LightGroupControl group={{ roomId: room.id }} location={`in ${room.name}`} />
+                    {canManageRooms && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={pendingRoom || roomEditor !== null}
+                          onClick={() => setRoomEditor(room)}
+                        >
+                          Edit room
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pendingRoom || roomEditor !== null}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Delete "${room.name}"? Its devices will move to Unassigned.`,
+                              )
+                            ) {
+                              void changeRoomLayout(() => api.deleteRoom(room.id));
+                            }
+                          }}
+                        >
+                          Delete room
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {canManageRooms && roomEditor !== 'new' && roomEditor?.id === room.id && (
+                  <RoomForm
+                    room={roomEditor}
+                    busy={pendingRoom}
+                    onCancel={() => setRoomEditor(null)}
+                    onSave={(name, floorLabel) => {
+                      void changeRoomLayout(() => api.updateRoom(room.id, name, floorLabel)).then(
+                        (saved) => {
+                          if (saved) setRoomEditor(null);
+                        },
+                      );
+                    }}
+                  />
+                )}
+                {renderDevices(devicesByRoom.get(room.id) ?? [])}
+              </section>
+            ))}
+          </section>
+        ))}
+        {devicesByRoom.has(null) && (
+          <section
+            className="dashboard__floor"
+            aria-label={rooms === null ? 'Devices' : 'Unassigned'}
+          >
+            {rooms !== null && <h3>Unassigned</h3>}
+            {renderDevices(devicesByRoom.get(null) ?? [])}
           </section>
         )}
         <button
@@ -368,7 +672,7 @@ export function Dashboard({ user }: Props) {
         {!loading && rules.length === 0 && <p>No routines yet.</p>}
         <ul className="dashboard__rules">
           {rules.map((rule) => (
-            <li key={rule.id}>
+            <li key={rule.id} id={`routine-${rule.id}`} tabIndex={-1}>
               <div className="routine-summary">
                 <strong>{rule.name}</strong>
                 <small>
@@ -380,21 +684,51 @@ export function Dashboard({ user }: Props) {
                   · {rule.actions.length} {rule.actions.length === 1 ? 'action' : 'actions'} ·{' '}
                   {rule.enabled ? 'Enabled' : 'Disabled'}
                 </small>
-                {rule.triggerType === 'SCHEDULE' && <small>{nextRunLabel(rule)}</small>}
+                {rule.triggerType === 'SCHEDULE' && (
+                  <>
+                    {rule.trigger.solar && <small>{solarScheduleLabel(rule.trigger.solar)}</small>}
+                    <small>{nextRunLabel(rule)}</small>
+                  </>
+                )}
                 {rule.triggerType === 'DEVICE_STATE' && (
                   <small>{stateTriggerLabel(rule, devices)}</small>
                 )}
+                {rule.condition && <small>{conditionLabel(rule.condition, devices)}</small>}
               </div>
               <div className="routine-buttons">
+                <button
+                  type="button"
+                  aria-label={`${pins.rules.includes(rule.id) ? 'Unpin' : 'Pin'} routine ${rule.name}`}
+                  onClick={() => togglePin('rules', rule.id)}
+                >
+                  {pins.rules.includes(rule.id) ? 'Unpin' : 'Pin'}
+                </button>
                 {rule.triggerType === 'MANUAL' && (
-                  <button
-                    type="button"
-                    aria-label={`Run ${rule.name}`}
-                    disabled={!rule.enabled || pendingRule !== null}
-                    onClick={() => void handleRunRule(rule)}
-                  >
-                    Run
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      aria-label={`Run ${rule.name}`}
+                      disabled={!rule.enabled || pendingRule !== null}
+                      onClick={() => void handleRunRule(rule)}
+                    >
+                      Run
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={
+                        previewId === rule.id
+                          ? `Close preview for ${rule.name}`
+                          : `Preview ${rule.name}`
+                      }
+                      aria-expanded={previewId === rule.id}
+                      aria-controls={previewId === rule.id ? `preview-${rule.id}` : undefined}
+                      onClick={() =>
+                        setPreviewId((current) => (current === rule.id ? null : rule.id))
+                      }
+                    >
+                      {previewId === rule.id ? 'Close preview' : 'Preview'}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -424,6 +758,10 @@ export function Dashboard({ user }: Props) {
                   Delete
                 </button>
               </div>
+              {rule.triggerType === 'MANUAL' && previewId === rule.id && (
+                <RoutinePreview rule={rule} devices={devices} stale={stale} />
+              )}
+              <RoutineHistory runs={rule.recentRuns} devices={devices} />
               {lastRun?.ruleId === rule.id && (
                 <div className="routine-outcome">
                   <p role="status">
@@ -434,19 +772,11 @@ export function Dashboard({ user }: Props) {
                       ' Some actions were skipped because the run reached its limit.'}
                   </p>
                   {lastRun.result.actions.length > 0 && (
-                    <ul>
-                      {lastRun.result.actions.map((action, index) => (
-                        <li key={index}>
-                          {action.ruleId !== rule.id && `${action.ruleName} · `}
-                          {devices.find((device) => device.id === action.deviceId)?.name ??
-                            action.deviceId}
-                          {' · '}
-                          {commandLabel(action.command)} ·{' '}
-                          {action.succeeded ? 'Succeeded' : 'Failed'}
-                          {action.error && ` · ${action.error}`}
-                        </li>
-                      ))}
-                    </ul>
+                    <RuleActionResults
+                      actions={lastRun.result.actions}
+                      ruleId={rule.id}
+                      devices={devices}
+                    />
                   )}
                 </div>
               )}

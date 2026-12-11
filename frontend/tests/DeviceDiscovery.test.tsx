@@ -228,7 +228,13 @@ describe('DeviceDiscovery', () => {
       type: 'generic',
       metadata: { driver: 'hue-bridge' },
     };
-    const dashboard = { householdId: 'home-1', devices: [registeredLight], rules: [] };
+    const dashboard = {
+      householdId: 'home-1',
+      devices: [registeredLight],
+      rules: [],
+      rooms: [],
+      lightTimers: [],
+    };
     const onBridgePaired = vi.fn();
     vi.spyOn(api, 'discover').mockResolvedValue([candidate]);
     const pair = vi
