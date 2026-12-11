@@ -211,7 +211,7 @@ class InMemoryDatabase : public Database {
   std::optional<bool> saveRoom(const RoomRecord& room, bool creating) override;
   std::optional<bool> deleteRoom(const std::string& householdId, const std::string& id) override;
   std::optional<bool> assignDeviceRoom(const std::string& householdId, const std::string& deviceId,
-                                      const std::optional<std::string>& roomId) override;
+                                       const std::optional<std::string>& roomId) override;
   std::vector<DeviceRecord> listDevices(const std::string& householdId) override;
   std::optional<DeviceRecord> findDevice(const std::string& deviceId) override;
   bool saveDevice(const DeviceRecord& record) override;
