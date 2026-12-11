@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +15,15 @@ beforeEach(() => {
 });
 
 describe('profile', () => {
+  it('ignores a held Enter on app bar buttons', async () => {
+    setToken('stored-token');
+    vi.spyOn(api, 'me').mockResolvedValue(user);
+    render(<App />);
+    const profile = await screen.findByRole('button', { name: 'Profile' });
+
+    expect(fireEvent.keyDown(profile, { key: 'Enter', repeat: true })).toBe(false);
+  });
+
   it('opens the profile page from the app bar and returns to the dashboard', async () => {
     setToken('stored-token');
     vi.spyOn(api, 'me').mockResolvedValue(user);

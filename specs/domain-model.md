@@ -311,10 +311,16 @@ Admin-only, from the device card in the WebUI.
 - A manual run shows each attempted command and its result beside Run, including
   commands from follow-on rules. If the chain limit interrupts execution, the
   view says that some actions were skipped.
-- Each device card can show its latest 20 audit entries. The list shows when a
+- Each device card can show its latest 100 audit entries, newest first. The list
+  is a scrolling area tall enough for 10 entries; older ones are reached by
+  scrolling it. It shows when a
   command or rename was attempted, its result, and whether a user, a routine, or
   the system initiated it. Names come from current user and rule records when
   available. Command parameters stay in storage.
+- Holding Enter on a focused button or form field does not repeat its action:
+  the WebUI ignores keyboard auto-repeat (`keydown` with `repeat` set) for
+  buttons, summaries, links and single-line inputs, so a held key runs a routine,
+  sends a command or submits a form once. Mouse and touch already click once.
 
 ### Dashboard connection status
 
