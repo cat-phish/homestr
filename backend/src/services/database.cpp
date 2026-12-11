@@ -487,7 +487,7 @@ std::optional<nlohmann::json> InMemoryDatabase::listDeviceActivity(const std::st
     if (event.at("deviceId") != deviceId) {
       continue;
     }
-    const auto& actorId = event.at("actorId");
+    const auto actorId = event.at("actorId").get<std::string>();
     const auto& actorType = event.at("actorType");
     nlohmann::json actorName = nullptr;
     if (actorType == "USER") {

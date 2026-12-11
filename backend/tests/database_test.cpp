@@ -213,10 +213,12 @@ TEST_F(InMemoryDatabaseTest, RoomAssignmentIsScopedAndSurvivesDeviceStateWrites)
   ASSERT_EQ(database_.assignDeviceRoom("house-1", light.id, "kitchen"), true);
   light.powerOn = false;
   ASSERT_TRUE(database_.saveDevice(light));
-  EXPECT_EQ(database_.listRooms("house-1").at(0).at("deviceIds"), nlohmann::json::array({light.id}));
+  EXPECT_EQ(database_.listRooms("house-1").at(0).at("deviceIds"),
+            nlohmann::json::array({light.id}));
   ASSERT_EQ(database_.assignDeviceRoom("house-1", light.id, "hallway"), true);
   EXPECT_TRUE(database_.listRooms("house-1").at(0).at("deviceIds").empty());
-  EXPECT_EQ(database_.listRooms("house-1").at(1).at("deviceIds"), nlohmann::json::array({light.id}));
+  EXPECT_EQ(database_.listRooms("house-1").at(1).at("deviceIds"),
+            nlohmann::json::array({light.id}));
   ASSERT_EQ(database_.deleteRoom("house-1", "hallway"), true);
   const auto saved = database_.findDevice(light.id);
   ASSERT_TRUE(saved);
