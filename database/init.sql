@@ -153,11 +153,13 @@ CREATE TABLE IF NOT EXISTS automation_actions (
     sequence_no    INT UNSIGNED NOT NULL DEFAULT 0,
     command        VARCHAR(50) NOT NULL,  -- turnOn, setBrightness, play, ...
     command_params JSON        NULL,      -- e.g. {"level":40}
+    delay_seconds  INT UNSIGNED NOT NULL DEFAULT 0,  -- wait before this action (upgrade 005)
     CONSTRAINT fk_actions_rule FOREIGN KEY (rule_id)
         REFERENCES automation_rules (id) ON DELETE CASCADE,
     CONSTRAINT fk_actions_device FOREIGN KEY (device_id)
         REFERENCES devices (id) ON DELETE CASCADE,
-    CONSTRAINT uq_actions_order UNIQUE (rule_id, sequence_no)
+    CONSTRAINT uq_actions_order UNIQUE (rule_id, sequence_no),
+    CONSTRAINT ck_actions_delay CHECK (delay_seconds <= 3600)
 ) ENGINE = InnoDB;
 
 -- Existing databases reach this definition through upgrades 001 and 003.

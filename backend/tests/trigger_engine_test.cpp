@@ -114,12 +114,76 @@ TEST(ScheduleTest, RejectsInvalidSolarSettings) {
   EXPECT_FALSE(Schedule::valid(trigger));
 }
 
+nlohmann::json timerTrigger(const std::string& mode, int minutes, std::int64_t startedAt = 0) {
+  nlohmann::json timer = {{"mode", mode}, {"minutes", minutes}};
+  if (startedAt != 0) {
+    timer["startedAt"] = startedAt;
+  }
+  return {{"timer", timer}};
+}
+
+TEST(ScheduleTest, IntervalTimersRunEveryPeriodFromTheirStart) {
+  constexpr std::int64_t start = 1800000000;  // a whole minute
+  const auto trigger = timerTrigger("interval", 30, start);
+  EXPECT_TRUE(Schedule::valid(trigger));
+  EXPECT_EQ(Schedule::next(trigger, start), start + 1800);
+  EXPECT_EQ(Schedule::next(trigger, start + 1799), start + 1800);
+  EXPECT_EQ(Schedule::next(trigger, start + 1800), start + 3600);
+  EXPECT_EQ(Schedule::next(trigger, start + 5000), start + 5400);
+  EXPECT_TRUE(Schedule::due(trigger, start + 1800));
+  EXPECT_TRUE(Schedule::due(trigger, start + 3600));
+  EXPECT_FALSE(Schedule::due(trigger, start));
+  EXPECT_FALSE(Schedule::due(trigger, start + 1740));
+  EXPECT_FALSE(Schedule::due(trigger, start + 1860));
+}
+
+TEST(ScheduleTest, TimersStartOnTheNextWholeMinute) {
+  constexpr std::int64_t start = 1800000000;
+  const auto trigger = timerTrigger("interval", 1, start + 10);
+  EXPECT_EQ(Schedule::next(trigger, start), start + 120);
+  EXPECT_FALSE(Schedule::due(trigger, start + 60));
+  EXPECT_TRUE(Schedule::due(trigger, start + 120));
+}
+
+TEST(ScheduleTest, OnceTimersRunExactlyOnce) {
+  constexpr std::int64_t start = 1800000000;
+  const auto trigger = timerTrigger("once", 30, start);
+  EXPECT_TRUE(Schedule::valid(trigger));
+  EXPECT_EQ(Schedule::next(trigger, start), start + 1800);
+  EXPECT_FALSE(Schedule::next(trigger, start + 1800));
+  EXPECT_TRUE(Schedule::due(trigger, start + 1800));
+  EXPECT_FALSE(Schedule::due(trigger, start + 3600));
+  EXPECT_TRUE(Schedule::valid(trigger)) << "a finished timer is still a valid definition";
+}
+
+TEST(ScheduleTest, RejectsInvalidTimerSettings) {
+  constexpr std::int64_t start = 1800000000;
+  EXPECT_FALSE(Schedule::valid(timerTrigger("weekly", 30, start)));
+  EXPECT_FALSE(Schedule::valid(timerTrigger("once", 0, start)));
+  EXPECT_FALSE(Schedule::valid(timerTrigger("once", 43201, start)));
+  EXPECT_TRUE(Schedule::valid(timerTrigger("once", 43200, start)));
+  EXPECT_FALSE(Schedule::valid(timerTrigger("once", 30)));  // not started
+  auto fractional = timerTrigger("once", 30, start);
+  fractional["timer"]["minutes"] = 1.5;
+  EXPECT_FALSE(Schedule::valid(fractional));
+  for (const auto* extra : {"cron", "timezone"}) {
+    auto trigger = timerTrigger("once", 30, start);
+    trigger[extra] = "UTC";
+    EXPECT_FALSE(Schedule::valid(trigger)) << extra;
+  }
+  auto solar = porchSchedule();
+  solar["timer"] = timerTrigger("once", 30, start).at("timer");
+  EXPECT_FALSE(Schedule::valid(solar));
+  EXPECT_FALSE(Schedule::valid({{"timer", "soon"}}));
+}
+
 class TriggerEngineTest : public ::testing::Test {
  protected:
   void SetUp() override {
     auto database = std::make_unique<InMemoryDatabase>();
     database_ = database.get();
-    hub_ = std::make_unique<HomeStr>(std::move(database), [this] { return now_; });
+    hub_ = std::make_unique<HomeStr>(
+        std::move(database), [this] { return now_; }, [this] { return nowMs_; });
     ASSERT_TRUE(hub_->start("home"));
     for (const auto* id : {"a", "b"}) {
       DeviceRecord device;
@@ -145,6 +209,7 @@ class TriggerEngineTest : public ::testing::Test {
   }
 
   std::int64_t now_ = 1800000000;  // divisible by 60
+  std::int64_t nowMs_ = 1800000000000;
   InMemoryDatabase* database_ = nullptr;
   std::unique_ptr<HomeStr> hub_;
   std::vector<nlohmann::json> events_;
@@ -429,6 +494,352 @@ TEST_F(TriggerEngineTest, SchedulesFireOncePersistTheirClaimAndSkipMissedMinutes
   EXPECT_EQ(database_->event_count(), 2U);
   ASSERT_TRUE(hub_->setRuleEnabled("scheduled", false));
   EXPECT_TRUE(hub_->ruleJson(hub_->rules().front()).at("nextRunAt").is_null());
+}
+
+TEST_F(TriggerEngineTest, IntervalTimersStartWhenSavedAndRepeat) {
+  // The hub stamps the start itself and ignores one sent by the client.
+  AutomationRule rule{"every-two", "Every two minutes", TriggerType::Schedule,
+                      timerTrigger("interval", 2, 5)};
+  rule.addAction({"a", "turnOn", nlohmann::json::object()});
+  const auto saved = hub_->addRule(rule);
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved.rule.at("trigger").at("timer").at("startedAt"), now_);
+  EXPECT_EQ(saved.rule.at("nextRunAt"), Schedule::format(now_ + 120));
+
+  now_ += 60;
+  hub_->tickSchedules(now_);
+  EXPECT_EQ(database_->event_count(), 0U);
+  now_ += 60;
+  hub_->tickSchedules(now_);
+  EXPECT_EQ(database_->event_count(), 1U);
+  hub_->tickSchedules(now_ + 1);
+  EXPECT_EQ(database_->event_count(), 1U);
+  EXPECT_EQ(hub_->dashboard().at("rules").at(0).at("nextRunAt"), Schedule::format(now_ + 120));
+  now_ += 120;
+  hub_->tickSchedules(now_);
+  EXPECT_EQ(database_->event_count(), 2U);
+}
+
+TEST_F(TriggerEngineTest, OnceTimersRunOnceThenWaitForARestart) {
+  AutomationRule rule{"once", "Once", TriggerType::Schedule, timerTrigger("once", 1)};
+  rule.addAction({"a", "turnOn", nlohmann::json::object()});
+  ASSERT_TRUE(hub_->addRule(rule));
+  const auto started = now_;
+
+  now_ += 60;
+  hub_->tickSchedules(now_);
+  EXPECT_EQ(database_->event_count(), 1U);
+  now_ += 600;
+  hub_->tickSchedules(now_);
+  EXPECT_EQ(database_->event_count(), 1U);
+  EXPECT_TRUE(hub_->dashboard().at("rules").at(0).at("nextRunAt").is_null());
+  ASSERT_TRUE(hub_->start("home"));  // a restart does not replay it
+  hub_->tickSchedules(now_ + 60);
+  EXPECT_EQ(database_->event_count(), 1U);
+
+  // Enabling an already-enabled rule restarts its timer.
+  ASSERT_TRUE(hub_->setRuleEnabled("once", true));
+  const auto restartedDashboard = hub_->dashboard();
+  const auto& restarted = restartedDashboard.at("rules").at(0);
+  EXPECT_GT(restarted.at("trigger").at("timer").at("startedAt").get<std::int64_t>(), started);
+  EXPECT_EQ(restarted.at("nextRunAt"), Schedule::format(now_ + 60));
+  now_ += 60;
+  hub_->tickSchedules(now_);
+  EXPECT_EQ(database_->event_count(), 2U);
+  EXPECT_TRUE(hub_->dashboard().at("rules").at(0).at("nextRunAt").is_null());
+}
+
+TEST_F(TriggerEngineTest, EditingKeepsTheTimerRunningUnlessItsSettingsChange) {
+  AutomationRule rule{"t", "Timer", TriggerType::Schedule, timerTrigger("interval", 10)};
+  rule.addAction({"a", "turnOn", nlohmann::json::object()});
+  ASSERT_TRUE(hub_->addRule(rule));
+  const auto started = now_;
+
+  now_ += 120;
+  AutomationRule renamed{"t", "Renamed", TriggerType::Schedule, timerTrigger("interval", 10)};
+  renamed.addAction(rule.actions().front());
+  const auto kept = hub_->updateRule(renamed);
+  ASSERT_TRUE(kept);
+  EXPECT_EQ(kept.rule.at("trigger").at("timer").at("startedAt"), started);
+  EXPECT_EQ(kept.rule.at("nextRunAt"), Schedule::format(started + 600));
+
+  AutomationRule longer{"t", "Renamed", TriggerType::Schedule, timerTrigger("interval", 20)};
+  longer.addAction(rule.actions().front());
+  const auto changed = hub_->updateRule(longer);
+  ASSERT_TRUE(changed);
+  EXPECT_EQ(changed.rule.at("trigger").at("timer").at("startedAt"), now_);
+  EXPECT_EQ(changed.rule.at("nextRunAt"), Schedule::format(now_ + 1200));
+}
+
+TEST_F(TriggerEngineTest, DisabledTimersStartWhenTheyAreEnabled) {
+  AutomationRule rule{"t", "Timer", TriggerType::Schedule, timerTrigger("interval", 10)};
+  rule.addAction({"a", "turnOn", nlohmann::json::object()});
+  ASSERT_TRUE(hub_->addRule(rule));
+  ASSERT_TRUE(hub_->setRuleEnabled("t", false));
+  EXPECT_TRUE(hub_->dashboard().at("rules").at(0).at("nextRunAt").is_null());
+
+  now_ += 3600;
+  ASSERT_TRUE(hub_->setRuleEnabled("t", true));
+  const auto enabledDashboard = hub_->dashboard();
+  const auto& enabled = enabledDashboard.at("rules").at(0);
+  EXPECT_EQ(enabled.at("trigger").at("timer").at("startedAt"), now_);
+  EXPECT_EQ(enabled.at("nextRunAt"), Schedule::format(now_ + 600));
+}
+
+TEST_F(TriggerEngineTest, RejectsAnInvalidTimerWhenSaving) {
+  AutomationRule rule{"bad", "Bad", TriggerType::Schedule, timerTrigger("hourly", 5)};
+  const auto result = hub_->addRule(rule);
+  EXPECT_EQ(result.status, RuleWriteStatus::InvalidTrigger);
+  EXPECT_FALSE(result.error.empty());
+  EXPECT_TRUE(hub_->rules().empty());
+}
+
+class DelayedActionsTest : public TriggerEngineTest {
+ protected:
+  static RuleAction brightness(int level, int delaySeconds = 0, std::string device = "a") {
+    return {std::move(device), "setBrightness", {{"level", level}}, delaySeconds};
+  }
+
+  AutomationRule manualRule(std::vector<RuleAction> actions, std::string id = "show") {
+    AutomationRule rule{std::move(id), "Light show", TriggerType::Manual, nlohmann::json::object()};
+    for (auto& action : actions) {
+      rule.addAction(std::move(action));
+    }
+    return rule;
+  }
+
+  RuleRunReport run(const AutomationRule& rule) {
+    RuleRunReport report;
+    hub_->handleEvent({"manual", "", {{"ruleId", rule.id()}}}, &report);
+    return report;
+  }
+
+  void advanceMs(std::int64_t milliseconds) {
+    nowMs_ += milliseconds;
+    hub_->tickDeferred();
+  }
+
+  int level(const std::string& device = "a") const {
+    return hub_->devices().state(device)->at("brightness").get<int>();
+  }
+
+  nlohmann::json latestRun(const AutomationRule& rule) const {
+    return hub_->ruleJson(rule).at("recentRuns").at(0);
+  }
+};
+
+TEST_F(DelayedActionsTest, RunsEachActionAfterItsDelayFromTheFormerOne) {
+  const auto rule = manualRule({brightness(10), brightness(60, 2), brightness(90, 2)});
+  ASSERT_TRUE(hub_->addRule(rule));
+
+  const auto report = run(rule);
+  EXPECT_EQ(report.actions.size(), 1U);
+  EXPECT_EQ(report.pendingActions, 2U);
+  EXPECT_EQ(level(), 10);
+  EXPECT_EQ(latestRun(rule).at("status"), "RUNNING");
+
+  advanceMs(1999);
+  EXPECT_EQ(level(), 10);
+  advanceMs(1);
+  EXPECT_EQ(level(), 60);
+  EXPECT_EQ(latestRun(rule).at("status"), "RUNNING");
+  advanceMs(1999);
+  EXPECT_EQ(level(), 60);
+  advanceMs(1);
+  EXPECT_EQ(level(), 90);
+
+  const auto finished = latestRun(rule);
+  EXPECT_EQ(finished.at("status"), "SUCCEEDED");
+  ASSERT_EQ(finished.at("actions").size(), 3U);
+  for (const auto& outcome : finished.at("actions")) {
+    EXPECT_TRUE(outcome.at("succeeded"));
+  }
+  advanceMs(10000);
+  EXPECT_EQ(database_->event_count(), 3U);
+}
+
+TEST_F(DelayedActionsTest, ALateTickShiftsTheLaterDelaysInsteadOfBunchingThem) {
+  const auto rule = manualRule({brightness(10), brightness(60, 2), brightness(90, 2)});
+  ASSERT_TRUE(hub_->addRule(rule));
+  run(rule);
+
+  advanceMs(3500);  // the hub was busy: the second action runs 1.5 s late
+  EXPECT_EQ(level(), 60);
+  advanceMs(1999);
+  EXPECT_EQ(level(), 60);
+  advanceMs(1);
+  EXPECT_EQ(level(), 90);
+}
+
+TEST_F(DelayedActionsTest, TheFirstActionsDelayCountsFromTheStartOfTheRun) {
+  const auto rule = manualRule({brightness(40, 3)});
+  ASSERT_TRUE(hub_->addRule(rule));
+
+  const auto report = run(rule);
+  EXPECT_TRUE(report.actions.empty());
+  EXPECT_EQ(report.pendingActions, 1U);
+  EXPECT_EQ(level(), 100);  // the light's initial brightness
+  advanceMs(2999);
+  EXPECT_EQ(level(), 100);
+  advanceMs(1);
+  EXPECT_EQ(level(), 40);
+  EXPECT_EQ(latestRun(rule).at("status"), "SUCCEEDED");
+}
+
+TEST_F(DelayedActionsTest, ActionsWithoutADelayFollowTheDelayedOneTogether) {
+  const auto rule = manualRule({brightness(10, 1), brightness(20), brightness(30, 0, "b")});
+  ASSERT_TRUE(hub_->addRule(rule));
+
+  run(rule);
+  advanceMs(1000);
+  EXPECT_EQ(level("a"), 20);
+  EXPECT_EQ(level("b"), 30);
+  EXPECT_EQ(latestRun(rule).at("actions").size(), 3U);
+}
+
+TEST_F(DelayedActionsTest, AFailedDelayedActionIsRecordedAndTheSequenceContinues) {
+  const auto rule = manualRule({brightness(10), {"a", "unsupported", {}, 1}, brightness(70, 1)});
+  ASSERT_TRUE(hub_->addRule(rule));
+
+  run(rule);
+  advanceMs(1000);
+  advanceMs(1000);
+  const auto finished = latestRun(rule);
+  EXPECT_EQ(finished.at("status"), "FAILED");
+  ASSERT_EQ(finished.at("actions").size(), 3U);
+  EXPECT_TRUE(finished.at("actions").at(0).at("succeeded"));
+  EXPECT_FALSE(finished.at("actions").at(1).at("succeeded"));
+  EXPECT_TRUE(finished.at("actions").at(2).at("succeeded"));
+  EXPECT_EQ(level(), 70);
+}
+
+TEST_F(DelayedActionsTest, ARemovedDeviceFailsItsActionWithoutStoppingTheRun) {
+  const auto rule = manualRule({brightness(10, 1, "b"), brightness(55, 1)});
+  ASSERT_TRUE(hub_->addRule(rule));
+  run(rule);
+
+  ASSERT_TRUE(hub_->removeDevice("b"));  // also trims the routine's saved actions
+  advanceMs(1000);
+  advanceMs(1000);
+  EXPECT_EQ(level(), 55);
+  EXPECT_EQ(latestRun(rule).at("status"), "FAILED");
+}
+
+TEST_F(DelayedActionsTest, DeletingTheRoutineCancelsWaitingActionsButDisablingDoesNot) {
+  const auto cancelled = manualRule({brightness(10, 1)}, "cancelled");
+  const auto finishing = manualRule({brightness(20, 1, "b")}, "finishing");
+  ASSERT_TRUE(hub_->addRule(cancelled));
+  ASSERT_TRUE(hub_->addRule(finishing));
+  run(cancelled);
+  run(finishing);
+
+  ASSERT_TRUE(hub_->removeRule("cancelled"));
+  ASSERT_TRUE(hub_->setRuleEnabled("finishing", false));
+  advanceMs(1000);
+  EXPECT_EQ(level("a"), 100);
+  EXPECT_EQ(level("b"), 20);
+}
+
+TEST_F(DelayedActionsTest, ARunUsesTheActionsItStartedWithEvenIfTheRoutineIsEdited) {
+  const auto rule = manualRule({brightness(10), brightness(60, 2)});
+  ASSERT_TRUE(hub_->addRule(rule));
+  run(rule);
+
+  ASSERT_TRUE(hub_->updateRule(manualRule({brightness(5)})));
+  advanceMs(2000);
+  EXPECT_EQ(level(), 60);
+}
+
+TEST_F(DelayedActionsTest, ARestartDropsWaitingActionsAndMarksTheRunIncomplete) {
+  const auto rule = manualRule({brightness(10), brightness(60, 2)});
+  ASSERT_TRUE(hub_->addRule(rule));
+  run(rule);
+
+  ASSERT_TRUE(hub_->start("home"));
+  EXPECT_EQ(latestRun(rule).at("status"), "INCOMPLETE");
+  advanceMs(5000);
+  EXPECT_EQ(level(), 10);
+}
+
+TEST_F(DelayedActionsTest, ALaterTriggerStartsAnIndependentRun) {
+  const auto rule = manualRule({brightness(10), brightness(60, 3)});
+  ASSERT_TRUE(hub_->addRule(rule));
+  run(rule);
+  advanceMs(2000);
+  run(rule);  // the first run is still waiting
+  advanceMs(1000);
+  EXPECT_EQ(level(), 60);
+  advanceMs(2000);
+  EXPECT_EQ(database_->event_count(), 4U);
+  EXPECT_EQ(latestRun(rule).at("status"), "SUCCEEDED");
+}
+
+TEST_F(DelayedActionsTest, LimitsHowManyRunsMayWait) {
+  const auto rule = manualRule({brightness(10, 1)});
+  ASSERT_TRUE(hub_->addRule(rule));
+  for (int i = 0; i < 256; ++i) {
+    EXPECT_FALSE(run(rule).truncated);
+  }
+  const auto rejected = run(rule);
+  EXPECT_TRUE(rejected.truncated);
+  EXPECT_EQ(rejected.pendingActions, 0U);
+  EXPECT_EQ(latestRun(rule).at("status"), "TRUNCATED");
+  advanceMs(1000);
+  EXPECT_EQ(database_->event_count(), 256U);
+}
+
+TEST_F(DelayedActionsTest, DelaysDoNotRestartAStateTriggerChain) {
+  AutomationRule on{"on",
+                    "Turn back off",
+                    TriggerType::DeviceState,
+                    {{"deviceId", "a"}, {"attribute", "powerOn"}, {"equals", true}}};
+  on.addAction({"a", "turnOff", {}, 1});
+  AutomationRule off{"off",
+                     "Turn back on",
+                     TriggerType::DeviceState,
+                     {{"deviceId", "a"}, {"attribute", "powerOn"}, {"equals", false}}};
+  off.addAction({"a", "turnOn", {}, 1});
+  ASSERT_TRUE(hub_->addRule(on));
+  ASSERT_TRUE(hub_->addRule(off));
+
+  ASSERT_TRUE(hub_->sendCommand("a", "turnOn", {}, "user").ok);
+  advanceMs(1000);
+  EXPECT_FALSE(hub_->devices().state("a")->at("powerOn").get<bool>());
+  advanceMs(1000);
+  EXPECT_TRUE(hub_->devices().state("a")->at("powerOn").get<bool>());
+  advanceMs(1000);
+  EXPECT_TRUE(hub_->devices().state("a")->at("powerOn").get<bool>());
+  EXPECT_EQ(database_->event_count(), 3U);
+}
+
+TEST_F(DelayedActionsTest, ResumedActionsShareTheRootActionBudget) {
+  std::vector<RuleAction> actions(255, brightness(10));
+  actions.push_back(brightness(20, 1));
+  actions.push_back(brightness(90));
+  const auto rule = manualRule(std::move(actions));
+  ASSERT_TRUE(hub_->addRule(rule));
+
+  EXPECT_EQ(run(rule).pendingActions, 2U);
+  advanceMs(1000);
+  EXPECT_EQ(level(), 20);
+  const auto finished = latestRun(rule);
+  EXPECT_EQ(finished.at("status"), "TRUNCATED");
+  EXPECT_EQ(finished.at("actions").size(), 256U);
+}
+
+TEST_F(DelayedActionsTest, RulesTriggeredByADelayedActionLinkToTheWaitingRun) {
+  const auto rule = manualRule({brightness(10), {"a", "turnOn", {}, 1}});
+  ASSERT_TRUE(hub_->addRule(rule));
+  ASSERT_TRUE(hub_->sendCommand("a", "turnOff", {}, "user").ok);
+  auto follow = stateRule("follow", "a", true, "b", "turnOn");
+  ASSERT_TRUE(hub_->addRule(follow));
+
+  run(rule);
+  EXPECT_FALSE(hub_->devices().state("b")->at("powerOn").get<bool>());
+  advanceMs(1000);
+  EXPECT_TRUE(hub_->devices().state("b")->at("powerOn").get<bool>());
+  const auto child = latestRun(follow);
+  EXPECT_EQ(child.at("parentRunId"), latestRun(rule).at("id"));
 }
 
 TEST_F(TriggerEngineTest, ReplansSolarEditsAndResumesWithDurableClaims) {

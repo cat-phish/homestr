@@ -62,7 +62,7 @@ function RunDetails({ run, devices, latest = false }: RunDetailsProps) {
           {run.status === 'INCOMPLETE'
             ? 'The hub stopped before recording the results.'
             : run.status === 'RUNNING'
-              ? 'Waiting for results.'
+              ? 'Waiting for results. Delayed actions may still be waiting to run.'
               : 'No actions ran.'}
         </p>
       )}

@@ -487,7 +487,7 @@ std::optional<nlohmann::json> InMemoryDatabase::listDeviceActivity(const std::st
     if (event.at("deviceId") != deviceId) {
       continue;
     }
-    const auto& actorId = event.at("actorId");
+    const auto actorId = event.at("actorId").get<std::string>();
     const auto& actorType = event.at("actorType");
     nlohmann::json actorName = nullptr;
     if (actorType == "USER") {
@@ -668,7 +668,7 @@ class MariaDbDatabase : public Database {
       std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
           "SELECT r.id, r.household_id, r.name, r.enabled, r.trigger_type, r.trigger_payload, "
           "UNIX_TIMESTAMP(r.last_fired_at) AS last_fired_at, r.condition_payload, "
-          "a.id AS action_id, a.device_id, a.command, a.command_params "
+          "a.id AS action_id, a.device_id, a.command, a.command_params, a.delay_seconds "
           "FROM automation_rules r LEFT JOIN automation_actions a ON a.rule_id = r.id "
           "WHERE r.household_id = ? ORDER BY r.id, a.sequence_no"));
       statement->setString(1, householdId);
@@ -697,7 +697,8 @@ class MariaDbDatabase : public Database {
               {rows->getString("device_id").c_str(), rows->getString("command").c_str(),
                rows->isNull("command_params")
                    ? nlohmann::json::object()
-                   : nlohmann::json::parse(rows->getString("command_params").c_str())});
+                   : nlohmann::json::parse(rows->getString("command_params").c_str()),
+               rows->getInt("delay_seconds")});
         }
       }
       return records;
@@ -747,8 +748,8 @@ class MariaDbDatabase : public Database {
       clear->executeUpdate();
       std::unique_ptr<sql::PreparedStatement> action(
           connection_->prepareStatement("INSERT INTO automation_actions (rule_id, device_id, "
-                                        "sequence_no, command, command_params) "
-                                        "VALUES (?, ?, ?, ?, ?)"));
+                                        "sequence_no, command, command_params, delay_seconds) "
+                                        "VALUES (?, ?, ?, ?, ?, ?)"));
       for (std::size_t index = 0; index < record.actions.size(); ++index) {
         const auto& entry = record.actions[index];
         action->setString(1, record.id);
@@ -756,6 +757,7 @@ class MariaDbDatabase : public Database {
         action->setUInt64(3, index);
         action->setString(4, entry.command);
         action->setString(5, entry.params.dump());
+        action->setInt(6, entry.delaySeconds);
         action->executeUpdate();
       }
       connection_->commit();

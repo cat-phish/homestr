@@ -95,8 +95,10 @@ std::vector<RuleAction> AutomationRule::execute() const {
 nlohmann::json AutomationRule::toJson() const {
   nlohmann::json actions = nlohmann::json::array();
   for (const RuleAction& action : actions_) {
-    actions.push_back(
-        {{"deviceId", action.deviceId}, {"command", action.command}, {"params", action.params}});
+    actions.push_back({{"deviceId", action.deviceId},
+                       {"command", action.command},
+                       {"params", action.params},
+                       {"delaySeconds", action.delaySeconds}});
   }
 
   return {{"id", id_},

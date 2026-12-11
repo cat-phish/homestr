@@ -758,6 +758,147 @@ describe('automatic routine summaries', () => {
   });
 });
 
+describe('delayed routine actions', () => {
+  const sequence: AutomationRule = {
+    id: 'show',
+    name: 'Light show',
+    enabled: true,
+    triggerType: 'MANUAL',
+    trigger: {},
+    actions: [
+      { deviceId: 'light-1', command: 'setColor', params: { color: '#ff0000' } },
+      { deviceId: 'light-1', command: 'setColor', params: { color: '#0000ff' }, delaySeconds: 2 },
+      { deviceId: 'light-1', command: 'turnOff', params: {}, delaySeconds: 120 },
+    ],
+  };
+
+  it('shows each wait in the preview', async () => {
+    vi.mocked(api.getDashboard).mockResolvedValue({ ...initial, rules: [sequence] });
+    render(<Dashboard user={mockAdmin} />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Preview Light show' }));
+
+    const rows = within(screen.getByRole('region', { name: 'Preview Light show' })).getAllByRole(
+      'listitem',
+    );
+    expect(rows[0]).not.toHaveTextContent(/after/);
+    expect(rows[1]).toHaveTextContent('2 s after the previous action');
+    expect(rows[2]).toHaveTextContent('2 min after the previous action');
+  });
+
+  it('says how many actions are still waiting after a manual run', async () => {
+    vi.mocked(api.getDashboard).mockResolvedValue({ ...initial, rules: [sequence] });
+    vi.spyOn(api, 'triggerRule').mockResolvedValue({
+      fired: ['show'],
+      actions: [
+        {
+          ruleId: 'show',
+          ruleName: 'Light show',
+          deviceId: 'light-1',
+          command: 'setColor',
+          succeeded: true,
+        },
+      ],
+      truncated: false,
+      pendingActions: 2,
+    });
+    render(<Dashboard user={mockAdmin} />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Run Light show' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      '1 of 1 actions succeeded. 2 more actions are waiting on their delay',
+    );
+  });
+
+  it('says nothing about waiting actions when none are pending', async () => {
+    vi.mocked(api.getDashboard).mockResolvedValue({ ...initial, rules: [sequence] });
+    vi.spyOn(api, 'triggerRule').mockResolvedValue({
+      fired: ['show'],
+      actions: [],
+      truncated: false,
+      pendingActions: 0,
+    });
+    render(<Dashboard user={mockAdmin} />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Run Light show' }));
+
+    expect(await screen.findByRole('status')).not.toHaveTextContent(/waiting on their delay/);
+  });
+});
+
+describe('timer routines', () => {
+  const timerRule = (overrides: Partial<AutomationRule> = {}): AutomationRule => ({
+    id: 't1',
+    name: 'Porch timer',
+    enabled: true,
+    triggerType: 'SCHEDULE',
+    trigger: { timer: { mode: 'interval', minutes: 120, startedAt: 1_800_000_000 } },
+    actions: [],
+    nextRunAt: '2026-12-01T10:00:00Z',
+    ...overrides,
+  });
+
+  it('summarizes the timer and offers a restart only while it is enabled', async () => {
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...initial,
+      rules: [
+        timerRule(),
+        timerRule({
+          id: 't2',
+          name: 'Off timer',
+          enabled: false,
+          trigger: { timer: { mode: 'once', minutes: 45, startedAt: 1_800_000_000 } },
+          nextRunAt: null,
+        }),
+      ],
+    });
+    render(<Dashboard user={mockAdmin} />);
+
+    expect(await screen.findByText('Every 2 hours')).toBeInTheDocument();
+    expect(screen.getByText('Once, 45 minutes after it starts')).toBeInTheDocument();
+    expect(screen.getByText(/Next run:/)).toBeInTheDocument();
+    expect(screen.getByText('Timer stopped')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Restart timer for Porch timer' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Restart timer for Off timer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Run Porch timer' })).toBeNull();
+  });
+
+  it('restarts a finished timer and shows the new next run the hub calculated', async () => {
+    const finished = timerRule({
+      trigger: { timer: { mode: 'once', minutes: 30, startedAt: 1_800_000_000 } },
+      nextRunAt: null,
+    });
+    const restarted = { ...finished, nextRunAt: '2026-12-02T08:30:00Z' };
+    vi.mocked(api.getDashboard)
+      .mockResolvedValueOnce({ ...initial, rules: [finished] })
+      .mockResolvedValue({ ...initial, rules: [restarted] });
+    const enable = vi.spyOn(api, 'setRuleEnabled').mockResolvedValue({ id: 't1', enabled: true });
+    render(<Dashboard user={mockAdmin} />);
+
+    expect(await screen.findByText('Timer finished')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Restart timer for Porch timer' }));
+
+    expect(enable).toHaveBeenCalledWith('t1', true);
+    expect(await screen.findByText(/Next run:/)).toBeInTheDocument();
+    expect(screen.queryByText('Timer finished')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Timer for Porch timer restarted.');
+  });
+
+  it('keeps the timer as it was and says so when the restart fails', async () => {
+    vi.mocked(api.getDashboard).mockResolvedValue({ ...initial, rules: [timerRule()] });
+    vi.spyOn(api, 'setRuleEnabled').mockRejectedValue(new ApiError(503, 'could not save rule'));
+    render(<Dashboard user={mockAdmin} />);
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Restart timer for Porch timer' }),
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not save rule');
+    expect(screen.getByText(/Next run:/)).toBeInTheDocument();
+  });
+});
+
 describe('dashboard device management', () => {
   it('shows Rename and Remove to admins only', async () => {
     const { unmount } = render(<Dashboard user={mockAdmin} />);

@@ -65,6 +65,8 @@ export interface RuleAction {
   deviceId: string;
   command: string;
   params: Record<string, unknown>;
+  /** Seconds to wait before this action; absent means 0. */
+  delaySeconds?: number;
 }
 
 export interface SolarSchedule {
@@ -73,6 +75,13 @@ export interface SolarSchedule {
   weekdays: number[];
   latitude: number;
   longitude: number;
+}
+
+/** A run after (`once`) or every (`interval`) `minutes`; the hub sets `startedAt`. */
+export interface TimerSchedule {
+  mode: 'once' | 'interval';
+  minutes: number;
+  startedAt?: number;
 }
 
 export interface RuleCondition {
@@ -86,7 +95,7 @@ export interface AutomationRule {
   name: string;
   enabled: boolean;
   triggerType: TriggerType;
-  trigger: Record<string, unknown> & { solar?: SolarSchedule };
+  trigger: Record<string, unknown> & { solar?: SolarSchedule; timer?: TimerSchedule };
   condition?: RuleCondition | null;
   actions: RuleAction[];
   nextRunAt?: string | null;
@@ -106,6 +115,8 @@ export interface RuleRun {
   fired: string[];
   actions: RuleActionOutcome[];
   truncated: boolean;
+  /** Actions still waiting on their delay; absent from older hubs. */
+  pendingActions?: number;
 }
 
 export interface AutomationRun {
