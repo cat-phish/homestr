@@ -29,7 +29,11 @@ export function LoginForm({ onAuthenticated }: LoginFormProps) {
 
   return (
     <form className="login" onSubmit={(event) => void handleSubmit(event)}>
-      <h1>HomeStr</h1>
+      <div className="brand">
+        <span className="brand__mark" aria-hidden="true" />
+        HomeStr
+      </div>
+      <h1>Sign in</h1>
 
       <label htmlFor="email">Email</label>
       <input
@@ -55,7 +59,7 @@ export function LoginForm({ onAuthenticated }: LoginFormProps) {
 
       {error !== null && <p role="alert">{error}</p>}
 
-      <button type="submit" disabled={pending}>
+      <button type="submit" className="button--primary" disabled={pending}>
         {pending ? 'Signing in…' : 'Sign in'}
       </button>
     </form>

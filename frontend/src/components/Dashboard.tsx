@@ -467,6 +467,15 @@ function AccountDashboard({ user }: Props) {
             }
             {...adminActions}
           >
+            {isLight(device) && (
+              <LightTimerControls
+                deviceId={device.id}
+                timer={timer}
+                unavailable={stale || lightTimers === null}
+                canCancel={user.role === 'admin' || timer?.creatorId === user.id}
+                onUpdate={updateLightTimer}
+              />
+            )}
             {canManageRooms && availableRooms.length > 0 && (
               <label className="device-card__room">
                 Room
@@ -488,15 +497,6 @@ function AccountDashboard({ user }: Props) {
                 </select>
               </label>
             )}
-            {isLight(device) && (
-              <LightTimerControls
-                deviceId={device.id}
-                timer={timer}
-                unavailable={stale || lightTimers === null}
-                canCancel={user.role === 'admin' || timer?.creatorId === user.id}
-                onUpdate={updateLightTimer}
-              />
-            )}
           </DeviceCard>
         );
       })}
@@ -512,16 +512,31 @@ function AccountDashboard({ user }: Props) {
 
   return (
     <main className="dashboard">
+      <div className="dashboard__overview">
+        <h1>Home overview</h1>
+        <nav aria-label="Dashboard sections">
+          <a href="#devices-title">Devices</a>
+          <a href="#routines-title">Routines</a>
+        </nav>
+      </div>
       {error !== null && <p role="alert">{error}</p>}
-      {message !== null && <p role="status">{message}</p>}
-      {loading && <p role="status">Loading dashboard…</p>}
+      {message !== null && (
+        <p className="feedback" role="status">
+          {message}
+        </p>
+      )}
+      {loading && (
+        <p className="feedback" role="status">
+          Loading dashboard…
+        </p>
+      )}
       {stale && (
         <p role="status" className="dashboard__connection">
           Reconnecting to the hub… Device states may be outdated.
         </p>
       )}
       {(pinnedDevices.length > 0 || pinnedRules.length > 0) && (
-        <section aria-labelledby="pinned-title">
+        <section aria-labelledby="pinned-title" className="dashboard__pinned">
           <h2 id="pinned-title">Pinned</h2>
           <ul>
             {pinnedDevices.map((device) => (
@@ -538,15 +553,27 @@ function AccountDashboard({ user }: Props) {
         </section>
       )}
       <div className="dashboard__section-heading">
-        <h2>Devices</h2>
-        {canManageRooms && (
-          <button
-            type="button"
-            disabled={pendingRoom || roomEditor !== null}
-            onClick={() => setRoomEditor('new')}
-          >
-            New room
-          </button>
+        <h2 id="devices-title">Devices</h2>
+        {user.role === 'admin' && (
+          <div className="section-actions">
+            {canManageRooms && (
+              <button
+                type="button"
+                disabled={pendingRoom || roomEditor !== null}
+                onClick={() => setRoomEditor('new')}
+              >
+                New room
+              </button>
+            )}
+            <button
+              type="button"
+              className="button--primary"
+              onClick={() => setDiscoveringDevices(true)}
+              disabled={loading}
+            >
+              Scan for devices
+            </button>
+          </div>
         )}
       </div>
       {canManageRooms && roomEditor === 'new' && (
@@ -562,8 +589,14 @@ function AccountDashboard({ user }: Props) {
         />
       )}
       <div className="dashboard__devices-header">
-        {!loading && rooms === null && <p role="status">Room layout unavailable.</p>}
-        {!loading && devices.length === 0 && <p>No devices registered yet.</p>}
+        {!loading && rooms === null && (
+          <p className="feedback" role="status">
+            Room layout unavailable.
+          </p>
+        )}
+        {!loading && devices.length === 0 && (
+          <p className="empty-state">No devices registered yet.</p>
+        )}
         {floors.map(([floor, floorRooms]) => (
           <section
             key={floor === null ? 'no-floor' : `floor-${floor}`}
@@ -596,6 +629,7 @@ function AccountDashboard({ user }: Props) {
                         </button>
                         <button
                           type="button"
+                          className="button--danger"
                           disabled={pendingRoom || roomEditor !== null}
                           onClick={() => {
                             if (
@@ -641,15 +675,6 @@ function AccountDashboard({ user }: Props) {
             {renderDevices(devicesByRoom.get(null) ?? [])}
           </section>
         )}
-        <button
-          type="button"
-          className="dashboard__add-device-btn"
-          onClick={() => setDiscoveringDevices(true)}
-          disabled={loading || user.role !== 'admin'}
-          hidden={user.role !== 'admin'}
-        >
-          Scan for devices
-        </button>
       </div>
 
       {discoveringDevices && householdId && (
@@ -672,6 +697,7 @@ function AccountDashboard({ user }: Props) {
           {editor === null && (
             <button
               type="button"
+              className="button--primary"
               disabled={loading || routineDevices.length === 0 || pendingRule !== null}
               onClick={() => {
                 setEditor('new');
@@ -682,7 +708,9 @@ function AccountDashboard({ user }: Props) {
             </button>
           )}
         </div>
-        {!loading && routineDevices.length === 0 && <p>Add a device before creating a routine.</p>}
+        {!loading && routineDevices.length === 0 && (
+          <p className="feedback">Add a device before creating a routine.</p>
+        )}
         {editor !== null && (
           <RuleForm
             key={editor === 'new' ? 'new' : `edit-${editor.id}`}
@@ -692,21 +720,27 @@ function AccountDashboard({ user }: Props) {
             onCancel={() => setEditor(null)}
           />
         )}
-        {!loading && rules.length === 0 && <p>No routines yet.</p>}
+        {!loading && rules.length === 0 && <p className="empty-state">No routines yet.</p>}
         <ul className="dashboard__rules">
           {rules.map((rule) => (
             <li key={rule.id} id={`routine-${rule.id}`} tabIndex={-1}>
               <div className="routine-summary">
-                <strong>{rule.name}</strong>
-                <small>
-                  {rule.triggerType === 'MANUAL'
-                    ? 'Manual'
-                    : rule.triggerType === 'SCHEDULE'
-                      ? 'Scheduled'
-                      : 'Device state'}{' '}
-                  · {rule.actions.length} {rule.actions.length === 1 ? 'action' : 'actions'} ·{' '}
-                  {rule.enabled ? 'Enabled' : 'Disabled'}
-                </small>
+                <h3>{rule.name}</h3>
+                <div className="routine-summary__meta">
+                  <small>
+                    {rule.triggerType === 'MANUAL'
+                      ? 'Manual'
+                      : rule.triggerType === 'SCHEDULE'
+                        ? 'Scheduled'
+                        : 'Device state'}{' '}
+                    · {rule.actions.length} {rule.actions.length === 1 ? 'action' : 'actions'}
+                  </small>
+                  <span
+                    className={rule.enabled ? 'status-badge status-badge--active' : 'status-badge'}
+                  >
+                    {rule.enabled ? 'Enabled' : 'Disabled'}
+                  </span>
+                </div>
                 {rule.triggerType === 'SCHEDULE' && (
                   <>
                     {rule.trigger.solar && <small>{solarScheduleLabel(rule.trigger.solar)}</small>}
@@ -731,6 +765,7 @@ function AccountDashboard({ user }: Props) {
                   <>
                     <button
                       type="button"
+                      className="button--primary"
                       aria-label={`Run ${rule.name}`}
                       disabled={!rule.enabled || pendingRule !== null}
                       onClick={() => void handleRunRule(rule)}
@@ -785,6 +820,7 @@ function AccountDashboard({ user }: Props) {
                 </button>
                 <button
                   type="button"
+                  className="button--danger"
                   aria-label={`Delete ${rule.name}`}
                   disabled={pendingRule !== null}
                   onClick={() => void handleDeleteRule(rule)}

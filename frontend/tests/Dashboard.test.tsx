@@ -272,7 +272,7 @@ it('shows live automatic run history and expands failures, skips, and interrupte
     return vi.fn();
   });
   render(<Dashboard user={mockAdmin} />);
-  const card = (await screen.findByText('Scheduled', { selector: 'strong' })).closest('li')!;
+  const card = (await screen.findByRole('heading', { name: 'Scheduled' })).closest('li')!;
   expect(within(card).getByText('Last run: No runs yet')).toBeInTheDocument();
   const scheduled = initial.rules.find((rule) => rule.id === 'r3')!;
   const failedRun = {

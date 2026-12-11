@@ -71,40 +71,39 @@ export function DeviceCard({
     >
       <header>
         <h3>{device.name}</h3>
-        <span className="device-card__status">{device.status}</span>
+        <span className="status-badge device-card__status">{device.status.toLowerCase()}</span>
       </header>
       {stale && <small className="device-card__stale">May be outdated</small>}
 
-      <dl>
-        <dt>Address</dt>
-        <dd>{device.ipAddress}</dd>
-        <dt>Type</dt>
-        <dd>{bridge ? 'Hue bridge' : device.type}</dd>
-      </dl>
-
       <div className="device-card__controls" aria-busy={pending || undefined}>
-        {onTogglePin && (
-          <button
-            type="button"
-            aria-label={`${pinned ? 'Unpin' : 'Pin'} device ${device.name}`}
-            onClick={onTogglePin}
-          >
-            {pinned ? 'Unpin' : 'Pin'}
-          </button>
-        )}
-        {!bridge && (!isSpeaker(device) || device.driver !== 'esphome') && (
-          <button
-            type="button"
-            disabled={offline}
-            onClick={() => onCommand(device.id, device.powerOn ? 'turnOff' : 'turnOn')}
-          >
-            {device.powerOn ? 'Turn off' : 'Turn on'}
-          </button>
-        )}
+        <div className="device-card__actions">
+          {!bridge && (!isSpeaker(device) || device.driver !== 'esphome') && (
+            <button
+              type="button"
+              className={device.powerOn ? undefined : 'button--primary'}
+              disabled={offline}
+              onClick={() => onCommand(device.id, device.powerOn ? 'turnOff' : 'turnOn')}
+            >
+              {device.powerOn ? 'Turn off' : 'Turn on'}
+            </button>
+          )}
+          {onTogglePin && (
+            <button
+              type="button"
+              aria-label={`${pinned ? 'Unpin' : 'Pin'} device ${device.name}`}
+              onClick={onTogglePin}
+            >
+              {pinned ? 'Unpin' : 'Pin'}
+            </button>
+          )}
+        </div>
 
         {isLight(device) && (
           <>
-            <label htmlFor={`brightness-${device.id}`}>Brightness</label>
+            <div className="device-card__control-heading">
+              <label htmlFor={`brightness-${device.id}`}>Brightness</label>
+              <span aria-hidden="true">{device.brightness}%</span>
+            </div>
             <input
               id={`brightness-${device.id}`}
               type="range"
@@ -117,14 +116,18 @@ export function DeviceCard({
                 onCommand(device.id, 'setBrightness', { level: Number(event.target.value) })
               }
             />
-            <label htmlFor={`color-${device.id}`}>Colour</label>
-            <input
-              id={`color-${device.id}`}
-              type="color"
-              value={device.color}
-              disabled={offline}
-              onChange={(event) => onCommand(device.id, 'setColor', { color: event.target.value })}
-            />
+            <div className="device-card__control-heading">
+              <label htmlFor={`color-${device.id}`}>Colour</label>
+              <input
+                id={`color-${device.id}`}
+                type="color"
+                value={device.color}
+                disabled={offline}
+                onChange={(event) =>
+                  onCommand(device.id, 'setColor', { color: event.target.value })
+                }
+              />
+            </div>
           </>
         )}
 
@@ -138,6 +141,16 @@ export function DeviceCard({
       </div>
 
       {children}
+      <dl className="device-card__metadata">
+        <div>
+          <dt>Type</dt>
+          <dd>{bridge ? 'Hue bridge' : device.type}</dd>
+        </div>
+        <div>
+          <dt>Address</dt>
+          <dd>{device.ipAddress}</dd>
+        </div>
+      </dl>
       {(onRename !== undefined || onRemove !== undefined) && (
         <div className="device-card__admin">
           {renaming ? (
@@ -181,7 +194,7 @@ export function DeviceCard({
               {onRemove !== undefined && (
                 <button
                   type="button"
-                  className="device-card__remove"
+                  className="button--danger"
                   aria-label={`Remove ${device.name}`}
                   onClick={confirmRemove}
                 >

@@ -91,12 +91,19 @@ export function App() {
 
   return (
     <>
-      <header className="app-bar">
-        <strong>HomeStr</strong>
-        <span>{user.email}</span>
-        <button type="button" disabled={signingOut} onClick={() => void signOut()}>
-          {signingOut ? 'Signing out…' : 'Sign out'}
-        </button>
+      <header className="app-header">
+        <div className="app-bar">
+          <strong className="brand">
+            <span className="brand__mark" aria-hidden="true" />
+            HomeStr
+          </strong>
+          <div className="app-bar__account">
+            <span>{user.email}</span>
+            <button type="button" disabled={signingOut} onClick={() => void signOut()}>
+              {signingOut ? 'Signing out…' : 'Sign out'}
+            </button>
+          </div>
+        </div>
       </header>
       {error !== null && <p role="alert">{error}</p>}
       <Dashboard user={user} />
