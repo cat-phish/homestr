@@ -193,7 +193,11 @@ existed. `metadata` never holds credentials; those come from the environment.
   - Operations: `evaluate(event)`, `execute()`, `enable()`, `disable()`
   - Invariant: a disabled rule never matches and `execute()` yields no actions.
 - **RuleAction**: `deviceId: UUID`, `command: string`, `params: json`,
-  ordered by `automation_actions.sequence_no`.
+  `delaySeconds: int`, ordered by `automation_actions.sequence_no`.
+  `delaySeconds` (0–3,600, default 0, stored in `automation_actions.delay_seconds`)
+  is how long to wait before the action runs, counted from when the previous
+  action ran, or from the start of the run for the first action. See "Delayed
+  actions".
 - **RuleCondition**: `deviceId: UUID`, `attribute: string`, and typed `equals`,
   using the same device properties and value types as device-state triggers.
   Only scheduled and device-state routines can have a condition.
@@ -308,6 +312,12 @@ Admin-only, from the device card in the WebUI.
 - Edit a saved routine using its current definition. Saving keeps its ID,
   enabled state, and last scheduled run claim. The scheduler recalculates its
   next run. A failed write keeps the previous routine and the open form.
+- The routine form offers three schedule types: a fixed local time on chosen
+  weekdays (the browser's timezone by default), sunrise or sunset, and a timer.
+  A timer is "once, after" or "repeat every" a number of minutes, hours or days.
+  The routine list shows a timer's setting, its next run in the viewer's local
+  time (or "Timer finished" for a completed `once` timer), and a **Restart
+  timer** button on enabled timers.
 - A manual run shows each attempted command and its result beside Run, including
   commands from follow-on rules. If the chain limit interrupts execution, the
   view says that some actions were skipped.
@@ -354,6 +364,19 @@ Admin-only, from the device card in the WebUI.
   minute. It skips dates without the chosen event and searches up to 366 days
   ahead. An enabled solar schedule can have a null `nextRunAt` when no event
   matches in that window. The hub checks the window again on the next UTC day.
+- A timer schedule stores a `timer` object in the `SCHEDULE` trigger payload,
+  with no `cron`, `solar` or `timezone`: `mode` is `once` or `interval`,
+  `minutes` an integer from 1 to 43,200, and `startedAt` UTC epoch seconds set
+  by the hub (a client-sent value is overwritten). It runs on the same engine as
+  clock schedules, so the `tickSchedules` rules above apply. The timer starts
+  when the rule is created, when it is edited to a different mode or length
+  (an edit that leaves both alone keeps `startedAt`), and when it is enabled;
+  enabling a rule that is already enabled restarts it. The start is rounded up
+  to a whole minute, and the first run is `minutes` later: `once` runs then and
+  never again, so its `nextRunAt` is null until it is restarted, and `interval`
+  repeats every `minutes` from that start. A run missed while the hub is down
+  is skipped, as for clock schedules. A timer is a span of elapsed time, so it
+  ignores the timezone, daylight saving and the viewer's locale.
 - A server timer calls `HomeStr::tickSchedules(now)` every second. It executes
   only due occurrences in the current minute, never catches up missed runs, and
   recomputes future occurrences after a clock jump. New/enabled/restored rules
@@ -384,6 +407,41 @@ Admin-only, from the device card in the WebUI.
   commands/automatic updates use locked state snapshots instead of borrowed
   device pointers. Future hardware drivers must use this same change path;
   physical-device monitoring is still a separate integration task.
+
+### Delayed actions
+
+- A routine's actions run in order. An action with `delaySeconds > 0` makes the
+  run wait that many seconds first, so a routine can set a light red, wait 2
+  seconds, set it blue, and wait 2 more before setting it back. Each delay counts
+  from when the previous action ran, so a later delay does not include an earlier
+  one. The first action's delay counts from the start of the run. Delays are whole
+  seconds from 0 to 3,600; anything else is rejected with `400`.
+- The run starts and records its condition result once. Actions before the first
+  delay run immediately; the run then stays `RUNNING` until its last action
+  finishes. The engine holds the waiting actions in memory and checks them about
+  ten times a second, so an action runs within roughly a tenth of a second of its
+  delay, plus however long earlier commands took. Other routines and commands are
+  not blocked while a run waits.
+- A manual run's response lists the actions that ran immediately and reports the
+  rest in `pendingActions`; their outcomes join the run history when the run
+  ends. The run history records action outcomes in order. Its final status is
+  `TRUNCATED` if a limit stopped the run, `FAILED` if an action failed, or
+  `SUCCEEDED` if all actions succeeded.
+- A delayed action resumes the original event chain with the same visited rules
+  and shared action budget. State changes it causes are queued for dispatch and
+  link child runs to the run that issued the command.
+- A run that has started finishes its delayed actions even if its routine is then
+  disabled or edited: it uses the actions it started with. Deleting the routine
+  cancels them. A device removed in the meantime makes its action fail, which is
+  recorded, and the run continues.
+- Waiting actions are not persisted. A hub restart drops them, and at startup
+  the run is marked `INCOMPLETE` as for any unfinished run. At most 256 runs may
+  wait at once; a run that would exceed that ends as `TRUNCATED` and skips its
+  waiting actions. If this happens during a manual request, the response also
+  sets `truncated`.
+- A routine can start again while an earlier run is still waiting (for example a
+  one-minute timer driving a ninety-second sequence). The runs are independent
+  and their commands interleave.
 
 ### Rule persistence
 
@@ -476,6 +534,9 @@ Tracked here so the specs stay ahead of the code:
   bridge that goes away between commands, is noticed only on the next command.
   `last_seen_at` is not written yet.
 - A failed command that sets `ERROR` is not broadcast over the WebSocket.
+- Delayed routine actions are held in memory only: a hub restart drops waiting
+  actions (the run is marked `INCOMPLETE`). Persisting them would need a
+  pending-action table and a replay policy that never repeats a command.
 - Per-household scoping from the session instead of the single default
   household in `main.cpp`. Self-registered accounts join that household; a
   private household per account also needs `devices.id` to stop being globally

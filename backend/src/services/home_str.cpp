@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <iostream>
 #include <regex>
 #include <unordered_set>
@@ -11,6 +12,9 @@
 
 namespace homestr {
 namespace {
+
+// Runs that may wait on delayed actions at once.
+constexpr std::size_t MAX_WAITING_RUNS = 256;
 
 std::optional<std::string> randomId() {
   if (sodium_init() < 0) {
@@ -94,8 +98,17 @@ std::string conditionSkipReason(const nlohmann::json& condition, const DeviceMan
 
 }  // namespace
 
-HomeStr::HomeStr(std::unique_ptr<Database> database, Clock clock)
-    : clock_(std::move(clock)), database_(std::move(database)), deviceManager_(*database_) {
+std::int64_t HomeStr::monotonicMillis() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+HomeStr::HomeStr(std::unique_ptr<Database> database, Clock clock, MillisClock millis)
+    : clock_(std::move(clock)),
+      millis_(std::move(millis)),
+      database_(std::move(database)),
+      deviceManager_(*database_) {
   deviceManager_.setStateObserver([this](const nlohmann::json& before,
                                          const nlohmann::json& after) {
     const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
@@ -119,6 +132,9 @@ bool HomeStr::start(const std::string& householdId) {
   }
   database_->interruptRuleRuns(householdId);
   const std::lock_guard<std::mutex> lock(rulesMutex_);
+  // Waiting actions are memory-only; their runs were just marked INCOMPLETE.
+  waiting_.clear();
+  waitingCount_ = 0;
   householdId_ = householdId;
   rules_.clear();
   nextRuns_.clear();
@@ -211,7 +227,9 @@ std::string HomeStr::validateTrigger(const AutomationRule& rule) const {
     if (Schedule::valid(trigger)) {
       return {};
     }
-    return trigger.contains("solar")
+    return trigger.contains("timer")
+               ? "use a timer mode of once or interval and a length of 1 to 43200 minutes"
+           : trigger.contains("solar")
                ? "use a valid solar event, offset, weekdays, coordinates and IANA timezone"
                : "use a valid five-field cron schedule and IANA timezone";
   }
@@ -243,6 +261,12 @@ RuleWriteResult HomeStr::writeRule(AutomationRule rule, bool update) {
   }
   if (!update && match != rules_.end()) {
     return {RuleWriteStatus::Duplicate};
+  }
+  if (rule.triggerType() == TriggerType::Schedule) {
+    // The hub owns a timer's start: keep it across edits that leave the timer alone.
+    auto payload = rule.triggerPayload();
+    Schedule::stampTimer(payload, update ? &match->triggerPayload() : nullptr, clock_());
+    rule.setTriggerPayload(std::move(payload));
   }
   const auto error = validateTrigger(rule);
   if (!error.empty()) {
@@ -316,6 +340,12 @@ RuleWriteResult HomeStr::setRuleEnabled(const std::string& ruleId, bool enabled)
     AutomationRule updated = *match;
     if (enabled) {
       updated.enable();
+      if (updated.triggerType() == TriggerType::Schedule) {
+        // Enabling starts a timer afresh, including one that is already enabled.
+        auto payload = updated.triggerPayload();
+        Schedule::stampTimer(payload, nullptr, clock_());
+        updated.setTriggerPayload(std::move(payload));
+      }
     } else {
       updated.disable();
     }
@@ -351,6 +381,7 @@ RuleWriteResult HomeStr::removeRule(const std::string& ruleId) {
     nextRuns_.erase(ruleId);
     rules_.erase(match);
   }
+  cancelWaiting(ruleId);
   publishSnapshot();
   return {RuleWriteStatus::Saved};
 }
@@ -429,6 +460,11 @@ std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event, RuleRun
   if (dispatching_) {
     return {};
   }
+  return dispatch(std::make_shared<DispatchChain>(), report);
+}
+
+std::vector<std::string> HomeStr::dispatch(std::shared_ptr<DispatchChain> chain,
+                                           RuleRunReport* report, WaitingRun* resumed) {
   dispatching_ = true;
 
   struct Reset {
@@ -444,15 +480,16 @@ std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event, RuleRun
   } reset{dispatching_, eventQueue_, activeRunId_};
 
   std::vector<std::string> fired;
-  std::unordered_set<std::string> visited;
-  std::size_t actions = 0;
-  bool truncated = false;
   bool recorded = false;
-  while (!eventQueue_.empty() && !truncated) {
+  if (resumed) {
+    advance(*resumed, true, report);
+    recorded = true;
+  }
+  while (!eventQueue_.empty() && !chain->truncated) {
     const auto current = eventQueue_.front();
     eventQueue_.pop_front();
     for (const auto& rule : rules()) {
-      if (visited.contains(rule.id())) {
+      if (chain->visited.contains(rule.id())) {
         continue;
       }
       bool matches = false;
@@ -464,62 +501,123 @@ std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event, RuleRun
       if (!matches) {
         continue;
       }
-      if (visited.size() >= 64) {
+      if (chain->visited.size() >= 64) {
         std::cerr << "[rule] chain rule limit reached\n";
-        truncated = true;
+        chain->truncated = true;
         break;
       }
-      visited.insert(rule.id());
-      activeRunId_ = database_->startRuleRun(householdId_, rule, clock_(), current.parentRunId);
-      auto outcomes = nlohmann::json::array();
+      chain->visited.insert(rule.id());
       const auto skipReason = conditionSkipReason(rule.condition(), deviceManager_);
-      std::string status = skipReason.empty() ? "SUCCEEDED" : "SKIPPED";
       if (skipReason.empty()) {
         fired.push_back(rule.id());
       }
-      const auto pending = skipReason.empty() ? rule.execute() : std::vector<RuleAction>{};
-      for (const auto& action : pending) {
-        if (++actions > 256) {
-          std::cerr << "[rule] chain action limit reached\n";
-          status = "TRUNCATED";
-          truncated = true;
-          break;
-        }
-        const auto result = deviceManager_.sendCommand(action.deviceId, action.command,
-                                                       action.params, rule.id(), "RULE");
-        nlohmann::json outcome{{"ruleId", rule.id()},
-                               {"ruleName", rule.name()},
-                               {"deviceId", action.deviceId},
-                               {"command", action.command},
-                               {"succeeded", result.ok}};
-        if (!result.ok) {
-          status = "FAILED";
-          outcome["error"] = result.error;
-          std::cerr << "[rule " << rule.id() << "] " << action.command << " on " << action.deviceId
-                    << " failed: " << result.error << '\n';
-        }
-        if (report) {
-          report->actions.push_back(outcome);
-        }
-        outcomes.push_back(std::move(outcome));
+      WaitingRun run;
+      run.chain = chain;
+      run.ruleId = rule.id();
+      run.ruleName = rule.name();
+      run.runId = database_->startRuleRun(householdId_, rule, clock_(), current.parentRunId);
+      run.status = skipReason.empty() ? "SUCCEEDED" : "SKIPPED";
+      if (skipReason.empty()) {
+        run.actions = rule.execute();
       }
-      if (activeRunId_ != 0) {
-        database_->finishRuleRun(householdId_, activeRunId_, status, outcomes, skipReason);
-        recorded = true;
-      }
-      activeRunId_ = 0;
-      if (truncated) {
+      recorded |= advance(run, false, report, skipReason);
+      if (chain->truncated) {
         break;
       }
     }
   }
-  if (report && truncated) {
+  if (report && chain->truncated) {
     report->truncated = true;
   }
   if (recorded) {
     publishSnapshot();
   }
   return fired;
+}
+
+bool HomeStr::advance(WaitingRun& run, bool delayServed, RuleRunReport* report,
+                      const std::string& skipReason) {
+  auto& chain = *run.chain;
+  while (run.next < run.actions.size()) {
+    if (chain.truncated || chain.actions >= 256) {
+      if (!chain.truncated) {
+        std::cerr << "[rule] chain action limit reached\n";
+      }
+      chain.truncated = true;
+      run.status = "TRUNCATED";
+      break;
+    }
+    const auto& action = run.actions[run.next];
+    if (action.delaySeconds > 0 && !delayServed) {
+      if (waiting_.size() >= MAX_WAITING_RUNS) {
+        std::cerr << "[rule] too many runs waiting on delayed actions\n";
+        run.status = "TRUNCATED";
+        if (report) {
+          report->truncated = true;
+        }
+        break;
+      }
+      run.dueAtMs = millis_() + std::int64_t{action.delaySeconds} * 1000;
+      if (report) {
+        report->pendingActions += run.actions.size() - run.next;
+      }
+      waiting_.push_back(std::move(run));
+      waitingCount_ = waiting_.size();
+      return true;
+    }
+    delayServed = false;
+    ++chain.actions;
+    // The observer queues descendant events with this run as their parent.
+    activeRunId_ = run.runId;
+    const auto result = deviceManager_.sendCommand(action.deviceId, action.command, action.params,
+                                                   run.ruleId, "RULE");
+    activeRunId_ = 0;
+    nlohmann::json outcome{{"ruleId", run.ruleId},
+                           {"ruleName", run.ruleName},
+                           {"deviceId", action.deviceId},
+                           {"command", action.command},
+                           {"succeeded", result.ok}};
+    if (!result.ok) {
+      run.status = "FAILED";
+      outcome["error"] = result.error;
+      std::cerr << "[rule " << run.ruleId << "] " << action.command << " on " << action.deviceId
+                << " failed: " << result.error << '\n';
+    }
+    if (report) {
+      report->actions.push_back(outcome);
+    }
+    run.outcomes.push_back(std::move(outcome));
+    ++run.next;
+  }
+  if (run.runId == 0) {
+    return false;
+  }
+  database_->finishRuleRun(householdId_, run.runId, run.status, run.outcomes, skipReason);
+  return true;
+}
+
+void HomeStr::tickDeferred() {
+  if (waitingCount_ == 0) {
+    return;
+  }
+  const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+  const auto now = millis_();
+  for (auto run = waiting_.begin(); run != waiting_.end();) {
+    if (run->dueAtMs <= now || run->chain->truncated) {
+      auto resumed = std::move(*run);
+      run = waiting_.erase(run);
+      waitingCount_ = waiting_.size();
+      dispatch(resumed.chain, nullptr, &resumed);
+    } else {
+      ++run;
+    }
+  }
+}
+
+void HomeStr::cancelWaiting(const std::string& ruleId) {
+  const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
+  std::erase_if(waiting_, [&ruleId](const WaitingRun& run) { return run.ruleId == ruleId; });
+  waitingCount_ = waiting_.size();
 }
 
 void HomeStr::tickSchedules(std::int64_t now) {

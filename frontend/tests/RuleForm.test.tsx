@@ -94,6 +94,207 @@ it('shows a removed condition source and lets an editor clear it', async () => {
   expect(update.mock.calls[0]?.[1]).not.toHaveProperty('condition');
 });
 
+describe('timer routines', () => {
+  const chooseTimer = async (): Promise<void> => {
+    await userEvent.selectOptions(screen.getByLabelText('When to run'), 'SCHEDULE');
+    await userEvent.selectOptions(screen.getByLabelText('Schedule type'), 'timer');
+  };
+
+  it('saves a repeating timer in minutes without a timezone, days or start time', async () => {
+    const { create } = setup();
+    await userEvent.type(screen.getByLabelText('Routine name'), 'Hourly check');
+    await chooseTimer();
+    expect(screen.queryByLabelText('Timezone')).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Days' })).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Timer type'), 'interval');
+    await userEvent.clear(screen.getByLabelText('Repeat every'));
+    await userEvent.type(screen.getByLabelText('Repeat every'), '2');
+    await userEvent.selectOptions(screen.getByLabelText('Timer unit'), 'hours');
+    await userEvent.selectOptions(action(1).getByLabelText('Device'), 'light-1');
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]?.[0]).toMatchObject({
+      triggerType: 'SCHEDULE',
+      trigger: { timer: { mode: 'interval', minutes: 120 } },
+    });
+    expect(create.mock.calls[0]?.[0].trigger).not.toHaveProperty('cron');
+    expect(create.mock.calls[0]?.[0].trigger).not.toHaveProperty('timezone');
+  });
+
+  it('defaults to running once after a delay', async () => {
+    const { create } = setup();
+    await userEvent.type(screen.getByLabelText('Routine name'), 'Soon');
+    await chooseTimer();
+    await userEvent.selectOptions(action(1).getByLabelText('Device'), 'light-1');
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    expect(create.mock.calls[0]?.[0].trigger).toEqual({ timer: { mode: 'once', minutes: 30 } });
+  });
+
+  it.each([['0'], ['1.5'], ['31'], ['']])('rejects a timer length of %s days', async (amount) => {
+    const { create } = setup();
+    await userEvent.type(screen.getByLabelText('Routine name'), 'Bad timer');
+    await chooseTimer();
+    await userEvent.selectOptions(screen.getByLabelText('Timer unit'), 'days');
+    fireEvent.change(screen.getByLabelText('Run after'), { target: { value: amount } });
+    await userEvent.selectOptions(action(1).getByLabelText('Device'), 'light-1');
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a whole number for the timer');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('shows a saved timer in its own units and drops the hub-owned start when saving', async () => {
+    const rule: AutomationRule = {
+      id: 'tea',
+      name: 'Tea',
+      enabled: true,
+      triggerType: 'SCHEDULE',
+      trigger: { timer: { mode: 'interval', minutes: 180, startedAt: 1_800_000_000 } },
+      actions: [{ deviceId: 'light-1', command: 'turnOn', params: {} }],
+    };
+    const update = vi.spyOn(api, 'updateRule').mockResolvedValue(rule);
+    render(<RuleForm devices={devices} rule={rule} onSaved={vi.fn()} onCancel={vi.fn()} />);
+
+    expect(screen.getByLabelText('Schedule type')).toHaveDisplayValue('Timer');
+    expect(screen.getByLabelText('Timer type')).toHaveDisplayValue('Repeat every');
+    expect(screen.getByLabelText('Repeat every')).toHaveValue(3);
+    expect(screen.getByLabelText('Timer unit')).toHaveDisplayValue('hours');
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    expect(update.mock.calls[0]?.[1].trigger).toEqual({
+      timer: { mode: 'interval', minutes: 180 },
+    });
+  });
+
+  it('turns a clock schedule into a timer without keeping its cron or timezone', async () => {
+    const rule: AutomationRule = {
+      id: 'bedtime',
+      name: 'Bedtime',
+      enabled: true,
+      triggerType: 'SCHEDULE',
+      trigger: { cron: '0 22 * * *', timezone: 'America/Los_Angeles' },
+      actions: [{ deviceId: 'light-1', command: 'turnOff', params: {} }],
+    };
+    const update = vi.spyOn(api, 'updateRule').mockResolvedValue(rule);
+    render(<RuleForm devices={devices} rule={rule} onSaved={vi.fn()} onCancel={vi.fn()} />);
+
+    await userEvent.selectOptions(screen.getByLabelText('Schedule type'), 'timer');
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    expect(update.mock.calls[0]?.[1].trigger).toEqual({ timer: { mode: 'once', minutes: 30 } });
+  });
+
+  it('turns a timer back into a clock schedule without its timer', async () => {
+    const rule: AutomationRule = {
+      id: 'tea',
+      name: 'Tea',
+      enabled: true,
+      triggerType: 'SCHEDULE',
+      trigger: { timer: { mode: 'once', minutes: 10, startedAt: 1_800_000_000 } },
+      actions: [{ deviceId: 'light-1', command: 'turnOn', params: {} }],
+    };
+    const update = vi.spyOn(api, 'updateRule').mockResolvedValue(rule);
+    render(<RuleForm devices={devices} rule={rule} onSaved={vi.fn()} onCancel={vi.fn()} />);
+
+    await userEvent.selectOptions(screen.getByLabelText('Schedule type'), 'clock');
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    const trigger = update.mock.calls[0]?.[1].trigger;
+    expect(trigger).not.toHaveProperty('timer');
+    expect(trigger).toHaveProperty('cron');
+  });
+});
+
+describe('delayed actions', () => {
+  async function addColorAction(number: number, color: string): Promise<void> {
+    if (number > 1) {
+      await userEvent.click(screen.getByRole('button', { name: 'Add action' }));
+    }
+    await userEvent.selectOptions(action(number).getByLabelText('Device'), 'light-1');
+    await userEvent.selectOptions(action(number).getByLabelText('Command'), 'setColor');
+    fireEvent.change(action(number).getByLabelText('Color'), { target: { value: color } });
+  }
+
+  it('saves a wait before each later action, counted from the one before', async () => {
+    const { create } = setup();
+    await userEvent.type(screen.getByLabelText('Routine name'), 'Police lights');
+    await addColorAction(1, '#ff0000');
+    await addColorAction(2, '#0000ff');
+    await addColorAction(3, '#ff0000');
+    expect(action(1).getByLabelText('Wait before running (seconds)')).toHaveValue(0);
+    fireEvent.change(action(2).getByLabelText('Wait before running (seconds)'), {
+      target: { value: '2' },
+    });
+    fireEvent.change(action(3).getByLabelText('Wait before running (seconds)'), {
+      target: { value: '2' },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    expect(create.mock.calls[0]?.[0].actions).toEqual([
+      { deviceId: 'light-1', command: 'setColor', params: { color: '#ff0000' } },
+      { deviceId: 'light-1', command: 'setColor', params: { color: '#0000ff' }, delaySeconds: 2 },
+      { deviceId: 'light-1', command: 'setColor', params: { color: '#ff0000' }, delaySeconds: 2 },
+    ]);
+  });
+
+  it('explains what the wait counts from', async () => {
+    setup();
+    await userEvent.click(screen.getByRole('button', { name: 'Add action' }));
+
+    expect(
+      within(screen.getByRole('group', { name: 'Action 1' })).getByText(/when the routine starts/),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('group', { name: 'Action 2' })).getByText(
+        /when the previous action runs/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each([['-1'], ['1.5'], ['3601'], ['']])('rejects a wait of %s seconds', async (delay) => {
+    const { create } = setup();
+    await userEvent.type(screen.getByLabelText('Routine name'), 'Bad wait');
+    await userEvent.selectOptions(action(1).getByLabelText('Device'), 'light-1');
+    fireEvent.change(action(1).getByLabelText('Wait before running (seconds)'), {
+      target: { value: delay },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Action 1: enter a wait of 0 to 3600');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('shows a saved wait, and clearing it saves the action without one', async () => {
+    const rule: AutomationRule = {
+      id: 'show',
+      name: 'Show',
+      enabled: true,
+      triggerType: 'MANUAL',
+      trigger: {},
+      actions: [
+        { deviceId: 'light-1', command: 'turnOn', params: {} },
+        { deviceId: 'light-1', command: 'turnOff', params: {}, delaySeconds: 90 },
+      ],
+    };
+    const update = vi.spyOn(api, 'updateRule').mockResolvedValue(rule);
+    render(<RuleForm devices={devices} rule={rule} onSaved={vi.fn()} onCancel={vi.fn()} />);
+
+    expect(action(2).getByLabelText('Wait before running (seconds)')).toHaveValue(90);
+    fireEvent.change(action(2).getByLabelText('Wait before running (seconds)'), {
+      target: { value: '0' },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+
+    expect(update.mock.calls[0]?.[1].actions?.[1]).toEqual({
+      deviceId: 'light-1',
+      command: 'turnOff',
+      params: {},
+    });
+  });
+});
+
 describe('manual routine creation', () => {
   it('saves trimmed names, supported parameters, and the chosen action order', async () => {
     const { create, onSaved } = setup();
