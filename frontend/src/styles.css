@@ -1,5 +1,7 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
+  color: #e6e8eb;
+  background-color: #14171c;
   font-family:
     system-ui,
     -apple-system,
@@ -11,6 +13,9 @@
 body {
   margin: 0;
   padding: 0;
+  min-height: 100vh;
+  color: inherit;
+  background-color: inherit;
 }
 
 .app-bar {
