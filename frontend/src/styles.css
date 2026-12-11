@@ -100,7 +100,7 @@ body {
   list-style: none;
 }
 
-.dashboard__rules li {
+.dashboard__rules > li {
   display: flex;
   gap: 1rem;
   align-items: center;
@@ -140,11 +140,19 @@ button:disabled {
   justify-content: space-between;
 }
 
-.dashboard__rules li {
+.dashboard__rules > li {
   justify-content: space-between;
   flex-wrap: wrap;
   padding: 0.75rem 0;
   border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.routine-outcome {
+  flex-basis: 100%;
+}
+
+.device-activity {
+  margin-top: 0.75rem;
 }
 
 .routine-summary {

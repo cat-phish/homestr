@@ -122,7 +122,8 @@ has nothing built yet.
   and enable/disable controls (Step 7).
 - **Done** — Scheduled/device-state creation forms and next-run display.
 - **Done** — Deleting saved rules.
-- **To Do** — Editing saved rules.
+- **Done** — Edit saved routines while keeping their enabled state and scheduled run claim.
+- **Done** — Show action results for manual runs and recent command activity on device cards.
 
 ### 8. Testing & Quality Assurance
 
@@ -236,7 +237,7 @@ test in CI.
       dispatch, restart claims, circular chains, and DST behavior.
 
 Physical-device change ingestion follows the driver/monitoring work in Step 5.
-Per-action results, retry/replay policies, and browser/integration CI coverage
+Automatic run summaries, retry/replay policies, and browser/integration CI coverage
 remain separate work.
 
 ## Step 5 — Real device I/O
@@ -281,7 +282,9 @@ Where the project stops being a simulation. Write the spec before the code.
       ordered actions, validation, pending/error handling, and saved results.
 - [x] Run enabled manual routines and refresh device states; retain enable/disable.
 - [x] Deleting saved rules.
-- [ ] Editing saved rules.
+- [x] Edit saved rules, including the trigger and ordered actions.
+- [x] Show each command outcome after a manual run, including partial failures.
+- [x] Show the latest 20 audit entries on each device card.
 - [x] Scheduled/device-state creation forms and next-run display.
 - [x] Dashboard connection status: reconnecting indicator, outdated device marks,
       refresh from the hub's snapshot on reconnect.

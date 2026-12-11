@@ -3,14 +3,16 @@ import type { AutomationRule, Device } from '@/types';
 export interface TriggerProperty {
   value: string;
   label: string;
-  kind: 'boolean' | 'number' | 'color' | 'playback';
+  kind: 'boolean' | 'number' | 'color' | 'playback' | 'status';
 }
 
 export function triggerProperties(device: Device | undefined): TriggerProperty[] {
   const power: TriggerProperty = { value: 'powerOn', label: 'Power', kind: 'boolean' };
+  const status: TriggerProperty = { value: 'status', label: 'Status', kind: 'status' };
   if (device?.type === 'light') {
     return [
       power,
+      status,
       { value: 'brightness', label: 'Brightness', kind: 'number' },
       { value: 'color', label: 'Color', kind: 'color' },
     ];
@@ -18,12 +20,13 @@ export function triggerProperties(device: Device | undefined): TriggerProperty[]
   if (device?.type === 'speaker') {
     return [
       power,
+      status,
       { value: 'connected', label: 'Connection', kind: 'boolean' },
       { value: 'volume', label: 'Volume', kind: 'number' },
       { value: 'playbackState', label: 'Playback', kind: 'playback' },
     ];
   }
-  return [power];
+  return [power, status];
 }
 
 export function nextRunLabel(rule: AutomationRule): string {

@@ -322,6 +322,34 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /devices/{deviceId}/activity:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    get:
+      tags: [Devices]
+      summary: Read recent device activity
+      description: Returns the latest 20 audit entries for a device in the loaded household, newest first.
+      operationId: getDeviceActivity
+      responses:
+        '200':
+          description: Command and rename activity with actor and outcome. Command parameters are excluded.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DeviceActivity'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
   /devices/{deviceId}/commands:
     parameters:
       - $ref: '#/components/parameters/DeviceId'
@@ -457,6 +485,50 @@ paths:
     parameters:
       - $ref: '#/components/parameters/RuleId'
 
+    put:
+      tags: [Rules]
+      summary: Edit a saved rule
+      description: |
+        Replaces the name, trigger, and ordered actions atomically.
+        The path identifies the rule. The enabled state and prior scheduled
+        run claim are preserved. Connected dashboards receive a new snapshot.
+      operationId: updateRule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, triggerType, trigger, actions]
+              properties:
+                name:
+                  type: string
+                  maxLength: 100
+                triggerType:
+                  type: string
+                  enum: [SCHEDULE, DEVICE_STATE, MANUAL]
+                trigger:
+                  type: object
+                actions:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/RuleAction'
+      responses:
+        '200':
+          description: Saved rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
     delete:
       tags: [Rules]
       summary: Delete a rule
@@ -525,22 +597,29 @@ paths:
     post:
       tags: [Rules]
       summary: Fire a rule's actions immediately
-      description: Runs `execute()` without waiting for the trigger to match.
+      description: Runs an enabled manual rule and returns attempted actions in dispatch order, including actions in any follow-on rules.
       operationId: triggerRule
       responses:
         '200':
-          description: Ids of the rules that fired
+          description: Rules fired and command outcomes, including partial failures.
           content:
             application/json:
               schema:
                 type: object
-                required: [fired]
+                required: [fired, actions, truncated]
                 properties:
                   fired:
                     type: array
                     items:
                       type: string
                       format: uuid
+                  actions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RuleActionOutcome'
+                  truncated:
+                    type: boolean
+                    description: The engine reached its chain limit before dispatching all actions.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -835,6 +914,46 @@ components:
         params:
           type: object
           additionalProperties: true
+
+    DeviceActivity:
+      type: object
+      required: [id, occurredAt, actorType, actorName, command, succeeded]
+      properties:
+        id:
+          type: string
+        occurredAt:
+          type: integer
+          format: int64
+          description: Unix timestamp in seconds
+        actorType:
+          type: string
+          enum: [USER, RULE, SYSTEM]
+        actorName:
+          type: string
+          nullable: true
+          description: Current name when the source still exists
+        command:
+          type: string
+        succeeded:
+          type: boolean
+
+    RuleActionOutcome:
+      type: object
+      required: [ruleId, ruleName, deviceId, command, succeeded]
+      properties:
+        ruleId:
+          type: string
+        ruleName:
+          type: string
+        deviceId:
+          type: string
+        command:
+          type: string
+        succeeded:
+          type: boolean
+        error:
+          type: string
+          description: Failure reason, present when the command failed
 
     RuleAction:
       type: object

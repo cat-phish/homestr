@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/api/client';
 import { subscribe } from '@/api/websocket';
 import { Dashboard } from '@/components/Dashboard';
-import type { Dashboard as DashboardPayload, SmartSpeaker, User } from '@/types';
+import type { Dashboard as DashboardPayload, RuleRun, SmartSpeaker, User } from '@/types';
 
 vi.mock('@/api/websocket', () => ({ subscribe: vi.fn() }));
 
@@ -184,8 +184,65 @@ describe('dashboard routines', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Routine saved');
   });
 
+  it('edits a saved routine using its existing actions', async () => {
+    const saved = { ...initial.rules[0]!, name: 'Evening' };
+    const update = vi.spyOn(api, 'updateRule').mockResolvedValue(saved);
+    render(<Dashboard user={mockAdmin} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit Bedtime' }));
+    const name = screen.getByLabelText('Routine name');
+    expect(name).toHaveValue('Bedtime');
+    expect(screen.getByLabelText('Command')).toHaveValue('turnOff');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Evening');
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+    expect(await screen.findByText('Evening')).toBeInTheDocument();
+    expect(update).toHaveBeenCalledWith('r1', {
+      name: 'Evening',
+      triggerType: 'MANUAL',
+      trigger: {},
+      actions: saved.actions,
+    });
+  });
+
+  it('loads recent activity for the selected device', async () => {
+    const activity = vi.spyOn(api, 'getDeviceActivity').mockResolvedValue([
+      {
+        id: '1',
+        occurredAt: 1730000000,
+        actorType: 'RULE',
+        actorName: 'Bedtime',
+        command: 'turnOff',
+        succeeded: true,
+      },
+    ]);
+    render(<Dashboard user={mockAdmin} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Activity for Kitchen' }));
+    expect(await screen.findByText('Turn off · Succeeded · Routine “Bedtime”')).toBeInTheDocument();
+    expect(activity).toHaveBeenCalledWith('light-1');
+  });
+
   it('runs an enabled manual routine and refreshes the device state', async () => {
-    vi.spyOn(api, 'triggerRule').mockResolvedValue({ fired: ['r1'] });
+    vi.spyOn(api, 'triggerRule').mockResolvedValue({
+      fired: ['r1'],
+      actions: [
+        {
+          ruleId: 'r1',
+          ruleName: 'Bedtime',
+          deviceId: 'light-1',
+          command: 'turnOff',
+          succeeded: true,
+        },
+        {
+          ruleId: 'r1',
+          ruleName: 'Bedtime',
+          deviceId: 'echo',
+          command: 'play',
+          succeeded: false,
+          error: 'Speaker offline',
+        },
+      ],
+      truncated: false,
+    });
     vi.mocked(api.getDashboard)
       .mockResolvedValueOnce(initial)
       .mockResolvedValue({
@@ -196,14 +253,15 @@ describe('dashboard routines', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Run Bedtime' }));
     expect(api.triggerRule).toHaveBeenCalledWith('r1');
     expect(await screen.findByRole('button', { name: 'Turn on' })).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('Routine triggered');
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 2 actions succeeded');
+    expect(screen.getByText(/Speaker offline/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run Paused' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Run Scheduled' })).not.toBeInTheDocument();
   });
 
   it('prevents overlapping runs while a trigger is pending', async () => {
-    let resolve!: (value: { fired: string[] }) => void;
-    const response = new Promise<{ fired: string[] }>((done) => {
+    let resolve!: (value: RuleRun) => void;
+    const response = new Promise<RuleRun>((done) => {
       resolve = done;
     });
     vi.spyOn(api, 'triggerRule').mockReturnValue(response);
@@ -213,7 +271,7 @@ describe('dashboard routines', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Run Bedtime' }));
     expect(api.triggerRule).toHaveBeenCalledOnce();
     await act(async () => {
-      resolve({ fired: ['r1'] });
+      resolve({ fired: ['r1'], actions: [], truncated: false });
       await response;
     });
     expect(screen.getByRole('button', { name: 'Run Bedtime' })).toBeEnabled();
@@ -228,7 +286,11 @@ describe('dashboard routines', () => {
   });
 
   it('distinguishes a refresh failure from a trigger failure', async () => {
-    vi.spyOn(api, 'triggerRule').mockResolvedValue({ fired: ['r1'] });
+    vi.spyOn(api, 'triggerRule').mockResolvedValue({
+      fired: ['r1'],
+      actions: [],
+      truncated: false,
+    });
     vi.mocked(api.getDashboard)
       .mockResolvedValueOnce(initial)
       .mockRejectedValue(new Error('offline'));

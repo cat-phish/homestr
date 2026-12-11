@@ -1,6 +1,7 @@
 #include "homestr/services/database.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -249,6 +250,7 @@ bool InMemoryDatabase::deleteDevice(const std::string& deviceId) {
     return false;
   }
   devices_.erase(removed, devices_.end());
+  std::erase_if(events_, [&](const auto& event) { return event.at("deviceId") == deviceId; });
   // Mirror the schema's ON DELETE CASCADE on automation_actions.device_id.
   for (RuleRecord& rule : rules_) {
     std::erase_if(rule.actions,
@@ -257,11 +259,53 @@ bool InMemoryDatabase::deleteDevice(const std::string& deviceId) {
   return true;
 }
 
+std::optional<nlohmann::json> InMemoryDatabase::listDeviceActivity(const std::string& householdId,
+                                                                   const std::string& deviceId) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto activity = nlohmann::json::array();
+  const auto device = findDevice(deviceId);
+  if (!device || device->householdId != householdId) {
+    return activity;
+  }
+  for (auto it = events_.rbegin(); it != events_.rend() && activity.size() < 20; ++it) {
+    const auto& event = *it;
+    if (event.at("deviceId") != deviceId) {
+      continue;
+    }
+    const auto& actorId = event.at("actorId");
+    const auto& actorType = event.at("actorType");
+    nlohmann::json actorName = nullptr;
+    if (actorType == "USER") {
+      const auto user = std::find_if(users_.begin(), users_.end(),
+                                     [&](const auto& entry) { return entry.id == actorId; });
+      if (user != users_.end()) {
+        actorName = user->name;
+      }
+    } else if (actorType == "RULE") {
+      const auto rule = std::find_if(rules_.begin(), rules_.end(), [&](const auto& entry) {
+        return entry.id == actorId && entry.householdId == householdId;
+      });
+      if (rule != rules_.end()) {
+        actorName = rule->name;
+      }
+    }
+    activity.push_back({{"id", std::to_string(it.base() - events_.begin())},
+                        {"occurredAt", event.at("occurredAt")},
+                        {"actorType", actorType},
+                        {"actorName", actorName},
+                        {"command", event.at("command")},
+                        {"succeeded", event.at("succeeded")}});
+  }
+  return activity;
+}
+
 bool InMemoryDatabase::recordEvent(const std::string& deviceId, const std::string& actorType,
                                    const std::string& actorId, const std::string& command,
                                    const nlohmann::json& payload, bool succeeded) {
   const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
   events_.push_back({{"deviceId", deviceId},
+                     {"occurredAt", std::chrono::duration_cast<std::chrono::seconds>(now).count()},
                      {"actorType", actorType},
                      {"actorId", actorId},
                      {"command", command},
@@ -608,6 +652,44 @@ class MariaDbDatabase : public Database {
     } catch (const sql::SQLException& error) {
       std::cerr << "[db] deleteDevice: " << error.what() << '\n';
       return false;
+    }
+  }
+
+  std::optional<nlohmann::json> listDeviceActivity(const std::string& householdId,
+                                                   const std::string& deviceId) override {
+    const auto lock = acquire();
+    try {
+      std::unique_ptr<sql::PreparedStatement> statement(connection_->prepareStatement(
+          "SELECT CAST(e.id AS CHAR) AS event_id, "
+          "UNIX_TIMESTAMP(e.created_at) AS occurred_at, "
+          "e.actor_type, COALESCE(u.name, r.name) AS actor_name, "
+          "e.command, e.succeeded "
+          "FROM device_events e JOIN devices d ON d.id = e.device_id "
+          "LEFT JOIN users u ON e.actor_type = 'USER' AND u.id = "
+          "e.actor_id "
+          "LEFT JOIN automation_rules r ON e.actor_type = 'RULE' AND r.id "
+          "= e.actor_id "
+          "AND r.household_id = d.household_id "
+          "WHERE d.household_id = ? AND e.device_id = ? "
+          "ORDER BY e.created_at DESC, e.id DESC LIMIT 20"));
+      statement->setString(1, householdId);
+      statement->setString(2, deviceId);
+      std::unique_ptr<sql::ResultSet> rows(statement->executeQuery());
+      auto activity = nlohmann::json::array();
+      while (rows->next()) {
+        const std::string actorName = rows->getString("actor_name").c_str();
+        activity.push_back(
+            {{"id", std::string(rows->getString("event_id").c_str())},
+             {"occurredAt", rows->getInt64("occurred_at")},
+             {"actorType", std::string(rows->getString("actor_type").c_str())},
+             {"actorName", actorName.empty() ? nlohmann::json(nullptr) : nlohmann::json(actorName)},
+             {"command", std::string(rows->getString("command").c_str())},
+             {"succeeded", rows->getBoolean("succeeded")}});
+      }
+      return activity;
+    } catch (const sql::SQLException&) {
+      std::cerr << "[db] device activity read failed\n";
+      return std::nullopt;
     }
   }
 

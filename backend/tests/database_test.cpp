@@ -348,13 +348,13 @@ TEST_F(InMemoryDatabaseTest, RecordEventDoesNotRequireTheDeviceToBeStored) {
   EXPECT_TRUE(database_.recordEvent("never-saved", "USER", "user-1", "turnOn", {}, false));
 }
 
-TEST_F(InMemoryDatabaseTest, DeletingADeviceDoesNotDiscardItsAuditTrail) {
+TEST_F(InMemoryDatabaseTest, DeletingADeviceDiscardsItsAuditTrail) {
   ASSERT_TRUE(database_.saveDevice(makeDeviceRecord()));
   ASSERT_TRUE(database_.recordEvent("dev-1", "USER", "user-1", "turnOn", {}, true));
 
   ASSERT_TRUE(database_.deleteDevice("dev-1"));
 
-  EXPECT_EQ(database_.event_count(), 1U);
+  EXPECT_EQ(database_.event_count(), 0U);
 }
 
 TEST_F(InMemoryDatabaseTest, WorksThroughTheAbstractDatabaseInterface) {

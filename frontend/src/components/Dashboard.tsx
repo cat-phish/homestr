@@ -5,9 +5,10 @@ import { subscribe } from '@/api/websocket';
 import { DeviceCard } from '@/components/DeviceCard';
 import { DeviceDiscovery } from '@/components/DeviceDiscovery';
 import { RuleForm } from '@/components/RuleForm';
+import { commandLabel } from '@/utils/commandLabel';
 import { nextRunLabel, stateTriggerLabel } from '@/utils/triggers';
 import { isSpeaker } from '@/types';
-import type { AutomationRule, Device, ServerEvent, User } from '@/types';
+import type { AutomationRule, Device, RuleRun, ServerEvent, User } from '@/types';
 
 interface Props {
   user: User;
@@ -20,7 +21,8 @@ export function Dashboard({ user }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   const [message, setMessage] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [editor, setEditor] = useState<AutomationRule | 'new' | null>(null);
+  const [lastRun, setLastRun] = useState<{ ruleId: string; result: RuleRun } | null>(null);
   const [discoveringDevices, setDiscoveringDevices] = useState(false);
   const [loading, setLoading] = useState(true);
   const [stale, setStale] = useState(false);
@@ -209,6 +211,7 @@ export function Dashboard({ user }: Props) {
     try {
       await api.deleteRule(rule.id);
       setRules((current) => current.filter((entry) => entry.id !== rule.id));
+      setLastRun((current) => (current?.ruleId === rule.id ? null : current));
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : `Could not delete routine ${rule.name}`);
     } finally {
@@ -226,7 +229,9 @@ export function Dashboard({ user }: Props) {
     setError(null);
     setMessage(null);
     try {
-      await api.triggerRule(rule.id);
+      setLastRun(null);
+      const result = await api.triggerRule(rule.id);
+      setLastRun({ ruleId: rule.id, result });
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : `Could not run routine ${rule.name}`);
       ruleBusy.current = false;
@@ -237,7 +242,6 @@ export function Dashboard({ user }: Props) {
       const dashboard = await api.getDashboard();
       setDevices(dashboard.devices);
       setRules(dashboard.rules);
-      setMessage('Routine triggered. Review the device states above.');
     } catch {
       setError(
         'Routine triggered, but device states could not be refreshed. Refresh the dashboard to check them.',
@@ -249,13 +253,20 @@ export function Dashboard({ user }: Props) {
   };
 
   const handleSavedRule = (rule: AutomationRule): void => {
-    setRules((current) => [...current.filter((entry) => entry.id !== rule.id), rule]);
-    setCreating(false);
+    setRules((current) =>
+      current.some((entry) => entry.id === rule.id)
+        ? current.map((entry) => (entry.id === rule.id ? rule : entry))
+        : [...current, rule],
+    );
+    setLastRun((current) => (current?.ruleId === rule.id ? null : current));
+    setEditor(null);
     setError(null);
     setMessage(
-      rule.triggerType === 'MANUAL'
-        ? 'Routine saved. Use Run to trigger it.'
-        : 'Routine saved. It will run automatically when its trigger matches.',
+      !rule.enabled
+        ? 'Routine saved. It’s disabled.'
+        : rule.triggerType === 'MANUAL'
+          ? 'Routine saved. Use Run to trigger it.'
+          : 'Routine saved. It will run automatically when its trigger matches.',
     );
   };
 
@@ -331,12 +342,12 @@ export function Dashboard({ user }: Props) {
       <section aria-labelledby="routines-title" className="dashboard__routines">
         <div className="dashboard__section-heading">
           <h2 id="routines-title">Automation routines</h2>
-          {!creating && (
+          {editor === null && (
             <button
               type="button"
               disabled={loading || routineDevices.length === 0 || pendingRule !== null}
               onClick={() => {
-                setCreating(true);
+                setEditor('new');
                 setMessage(null);
               }}
             >
@@ -345,11 +356,13 @@ export function Dashboard({ user }: Props) {
           )}
         </div>
         {!loading && routineDevices.length === 0 && <p>Add a device before creating a routine.</p>}
-        {creating && (
+        {editor !== null && (
           <RuleForm
+            key={editor === 'new' ? 'new' : `edit-${editor.id}`}
+            rule={editor === 'new' ? undefined : editor}
             devices={routineDevices}
             onSaved={handleSavedRule}
-            onCancel={() => setCreating(false)}
+            onCancel={() => setEditor(null)}
           />
         )}
         {!loading && rules.length === 0 && <p>No routines yet.</p>}
@@ -393,6 +406,17 @@ export function Dashboard({ user }: Props) {
                 </button>
                 <button
                   type="button"
+                  aria-label={`Edit ${rule.name}`}
+                  disabled={pendingRule !== null || editor !== null}
+                  onClick={() => {
+                    setEditor(rule);
+                    setMessage(null);
+                  }}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
                   aria-label={`Delete ${rule.name}`}
                   disabled={pendingRule !== null}
                   onClick={() => void handleDeleteRule(rule)}
@@ -400,6 +424,32 @@ export function Dashboard({ user }: Props) {
                   Delete
                 </button>
               </div>
+              {lastRun?.ruleId === rule.id && (
+                <div className="routine-outcome">
+                  <p role="status">
+                    {lastRun.result.actions.length === 0
+                      ? 'No actions ran.'
+                      : `${lastRun.result.actions.filter((action) => action.succeeded).length} of ${lastRun.result.actions.length} actions succeeded.`}
+                    {lastRun.result.truncated &&
+                      ' Some actions were skipped because the run reached its limit.'}
+                  </p>
+                  {lastRun.result.actions.length > 0 && (
+                    <ul>
+                      {lastRun.result.actions.map((action, index) => (
+                        <li key={index}>
+                          {action.ruleId !== rule.id && `${action.ruleName} · `}
+                          {devices.find((device) => device.id === action.deviceId)?.name ??
+                            action.deviceId}
+                          {' · '}
+                          {commandLabel(action.command)} ·{' '}
+                          {action.succeeded ? 'Succeeded' : 'Failed'}
+                          {action.error && ` · ${action.error}`}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </li>
           ))}
         </ul>

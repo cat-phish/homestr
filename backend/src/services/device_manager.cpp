@@ -539,12 +539,11 @@ CommandResult DeviceManager::sendCommand(const std::string& deviceId, const std:
     auto& binding = bindings_.at(deviceId);
     DeviceDriver* driver = binding.driver.get();
     if (isHueBridge(binding.metadata)) {
-      return CommandResult::failure("Send light commands to a Hue light.");
-    }
-    if (driver == nullptr && binding.metadata.contains("bridgeId")) {
-      return CommandResult::failure("The Hue light is unavailable. Check its bridge registration.");
-    }
-    if (driver == nullptr) {
+      result = CommandResult::failure("Send light commands to a Hue light.");
+    } else if (driver == nullptr && binding.metadata.contains("bridgeId")) {
+      result =
+          CommandResult::failure("The Hue light is unavailable. Check its bridge registration.");
+    } else if (driver == nullptr) {
       result = apply(device, command, params);
     } else {
       ++binding.commandRevision;

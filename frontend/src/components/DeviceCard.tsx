@@ -1,5 +1,6 @@
 import { useState } from 'react';
 
+import { DeviceActivity } from '@/components/DeviceActivity';
 import { SpeakerControls } from '@/components/SpeakerControls';
 import { type Device, isLight, isSpeaker } from '@/types';
 
@@ -172,6 +173,7 @@ export function DeviceCard({
           )}
         </div>
       )}
+      <DeviceActivity device={device} />
     </article>
   );
 }

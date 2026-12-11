@@ -207,21 +207,14 @@ isolation and device assignment into separate tasks.
 
 ### 8. View device activity and automation outcomes
 
-**Size: M · Importance: Medium**
+**Size: M · Importance: Medium · Status: In progress**
 
-**What:** Show recent device commands, who or what initiated them, and whether
-they succeeded.
+**Delivered:** Each device card shows its latest 20 command and rename attempts
+with time, actor, and outcome. Manual runs show individual command results,
+including follow-on actions.
 
-**How:** Build a household-scoped, paginated activity endpoint and a device
-history view using existing command audit records. Preserve user attribution
-and distinguish manual commands from automation actions. Add rule execution
-records if the existing audit data cannot explain automation outcomes.
-
-**Why:** History helps users answer “why did this light turn off?” and diagnose
-failed commands without querying the database.
-
-**Dependencies:** Secure access and actor attribution. Household scoping must
-follow the permissions model as it develops.
+**Remaining:** Add longer history and summaries for automatic runs if needed.
+Per-user access to activity follows the device permissions model.
 
 ### 9. Run named scenes with one click
 
@@ -229,13 +222,11 @@ follow the permissions model as it develops.
 
 **Delivered:** Create named manual routines in the WebUI, choose supported
 commands and parameters, add/remove/reorder actions, save, enable/disable, and
-Run. Failed saves retain the draft; pending requests prevent repeated clicks.
-The initiating dashboard refreshes device states after running. Verified with
-frontend tests and a local browser flow against a disposable backend.
+Run. Saved routines can be edited in the same form. Failed saves retain the
+draft and pending requests prevent repeated clicks. The dashboard reports
+individual command results and refreshes device states after running.
 
-**Remaining:** Per-device access follows task 7. The backend trigger response
-currently confirms which rule fired; reporting per-action or partial failures
-requires additional API support. The UI does not claim every action succeeded.
+**Remaining:** Per-device access follows task 7.
 
 **What:** Run a saved group of actions such as “Leaving home” from the dashboard.
 
