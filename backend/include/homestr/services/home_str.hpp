@@ -57,6 +57,9 @@ class HomeStr {
 
   Database& database() noexcept { return *database_; }
 
+  // Household loaded by start(); new accounts join it.
+  const std::string& householdId() const noexcept { return householdId_; }
+
   CommandResult registerEcho(DeviceRecord& record);
   CommandResult pairHueBridge(const std::string& bridgeId);
 

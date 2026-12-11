@@ -33,11 +33,31 @@ document; change it first.
 - A session contains a SHA-256 token hash, user ID, and absolute expiry. Tokens
   contain 32 random bytes encoded as hex and expire after 24 hours; only their
   hashes are persisted. Expired or revoked tokens cannot authenticate.
-- All `/api/v1` routes except `/auth/login` require a session. `/healthz` and
-  CORS preflight remain public. Device registration, removal, and discovery
-  require the administrator role. Direct commands record the resolved user ID.
+- All `/api/v1` routes except `/auth/login` and `/auth/register` require a
+  session. `/healthz` and CORS preflight remain public. Device registration,
+  removal, and discovery require the administrator role. Direct commands record
+  the resolved user ID.
+- `POST /auth/register` is open self-service sign-up. It creates a `users` row
+  with `role='user'` and a `household_members` row with `member_role='member'`
+  for the household the hub loaded, in one transaction, then signs the account
+  in. A registered account therefore shares the household's devices, rooms and
+  routines with the seeded administrator, has no administrator rights, and is
+  otherwise unrelated to that account. The name is trimmed (1–100 characters),
+  the email is trimmed and lower-cased (at most 255 bytes, unique ignoring
+  case, so a duplicate is `409`), and the password is 8–1024 bytes. The
+  password is hashed with Argon2id before it reaches the database.
 - `GET /auth/me` validates the session and returns the current user. Logout
   deletes the current session and closes its WebSocket connections.
+- `PATCH /auth/me` edits the signed-in user's name, email and password, and
+  `DELETE /auth/me` deletes the account; the WebUI exposes both on a Profile
+  page. Changing the email or password, or deleting, re-checks the current
+  password. A password change updates the hash and revokes every session of the
+  user in one transaction, after which the hub issues the caller a fresh
+  session. Deletion removes the `users` row; its sessions and household
+  membership cascade, routines it owned keep existing (`owner_user_id` becomes
+  `NULL`), and audit rows keep the actor ID without a name. The seeded
+  administrator (`role='admin'`) can neither change its email nor be deleted
+  through the API, so the hub cannot be left without a recoverable admin.
 - Browser WebSockets offer `homestr` and `bearer.<token>` subprotocols. The server
   selects only `homestr`; credentials never enter URLs. Non-browser clients may
   use the Authorization header. Validate before sending any snapshot, before
@@ -163,7 +183,8 @@ existed. `metadata` never holds credentials; those come from the environment.
   - Operations: `connect()`, `findUserByEmail(email)`,
     `listDevices(householdId)`, `findDevice(id)`, `saveDevice(record)`,
     `deleteDevice(id)`, `listRules(householdId)`, `saveRule(record)`,
-    `deleteRule(householdId, id)`, `recordEvent(...)`, `updatePasswordHash(email, hash)`,
+    `deleteRule(householdId, id)`, `recordEvent(...)`, `updatePasswordHash(email, hash)`, `createUser(user, householdId)`,
+    `updateUser(user, revokeSessions)`, `deleteUser(id)`,
     `saveSession(record)`, `findSessionUser(tokenHash, now)`, `deleteSession(tokenHash)`
 - **AutomationRule**:
   - Attributes: `id: UUID`, `name: string`, `enabled: bool`,
@@ -450,7 +471,14 @@ Tracked here so the specs stay ahead of the code:
   `last_seen_at` is not written yet.
 - A failed command that sets `ERROR` is not broadcast over the WebSocket.
 - Per-household scoping from the session instead of the single default
-  household in `main.cpp`.
+  household in `main.cpp`. Self-registered accounts join that household; a
+  private household per account also needs `devices.id` to stop being globally
+  unique, because a physical device's ID is derived from its hardware identity
+  and saving it under a second household would take it from the first.
+- Sign-up is open and unthrottled: anyone who can reach the hub can create a
+  member account that controls its devices, and each attempt costs an Argon2id
+  hash. Add an invite code or rate limit before exposing the hub beyond a trusted
+  network. There is no email verification or password recovery.
 - Per-user device assignment: the RBAC rule says a `User` controls *assigned*
   devices, but today any authenticated caller may command any device in the
   loaded household. Needs an assignment table plus a check in the controller.

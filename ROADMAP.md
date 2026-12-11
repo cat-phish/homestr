@@ -72,6 +72,15 @@ has nothing built yet.
 - **Done** — Password verification, persisted expiring sessions, REST/WebSocket
   session enforcement, logout revocation, and administrator device guards (Step 1).
 - **Done** — Frontend session validation and return to sign-in on expiration.
+- **Done** — Self-service registration (`POST /auth/register`, Register page on
+  the sign-in screen). New accounts are `user`-role members of the hub's household:
+  they share its devices, rooms and routines but have no administrator rights.
+  Sign-up is open and unthrottled, so add an invite code or rate limit before
+  exposing the hub beyond a trusted network (see "Open items" in the domain model).
+- **Done** — Profile page (app bar → Profile): edit name, email and password and
+  delete the account (`PATCH`/`DELETE /auth/me`). Email and password changes and
+  deletion re-check the current password; a password change signs other devices
+  out. The seeded administrator keeps its email and cannot be deleted.
 - **To Do** — Admin user management screens (Step 7); household and per-device
   permissions (Step 6).
 

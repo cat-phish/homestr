@@ -5,9 +5,10 @@ import type { User } from '@/types';
 
 interface LoginFormProps {
   onAuthenticated: (user: User) => void;
+  onShowRegister: () => void;
 }
 
-export function LoginForm({ onAuthenticated }: LoginFormProps) {
+export function LoginForm({ onAuthenticated, onShowRegister }: LoginFormProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -57,6 +58,9 @@ export function LoginForm({ onAuthenticated }: LoginFormProps) {
 
       <button type="submit" disabled={pending}>
         {pending ? 'Signing in…' : 'Sign in'}
+      </button>
+      <button type="button" disabled={pending} onClick={onShowRegister}>
+        Register
       </button>
     </form>
   );

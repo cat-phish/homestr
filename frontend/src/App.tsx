@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import { api, ApiError, clearToken, getToken } from '@/api/client';
 import { Dashboard } from '@/components/Dashboard';
 import { LoginForm } from '@/components/LoginForm';
+import { ProfilePage } from '@/components/ProfilePage';
+import { RegisterForm } from '@/components/RegisterForm';
 import type { User } from '@/types';
 
 export function App() {
@@ -11,6 +13,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [signingOut, setSigningOut] = useState(false);
+  const [registering, setRegistering] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,6 +53,12 @@ export function App() {
     };
   }, [attempt]);
 
+  const handleAuthenticated = (authenticated: User): void => {
+    setUser(authenticated);
+    setRegistering(false);
+    setProfileOpen(false);
+  };
+
   const signOut = async (): Promise<void> => {
     setSigningOut(true);
     setError(null);
@@ -86,7 +96,17 @@ export function App() {
         </main>
       );
     }
-    return <LoginForm onAuthenticated={setUser} />;
+    return registering ? (
+      <RegisterForm
+        onAuthenticated={handleAuthenticated}
+        onShowLogin={() => setRegistering(false)}
+      />
+    ) : (
+      <LoginForm
+        onAuthenticated={handleAuthenticated}
+        onShowRegister={() => setRegistering(true)}
+      />
+    );
   }
 
   return (
@@ -94,12 +114,17 @@ export function App() {
       <header className="app-bar">
         <strong>HomeStr</strong>
         <span>{user.email}</span>
+        <nav aria-label="Account">
+          <button type="button" onClick={() => setProfileOpen((open) => !open)}>
+            {profileOpen ? 'Dashboard' : 'Profile'}
+          </button>
+        </nav>
         <button type="button" disabled={signingOut} onClick={() => void signOut()}>
           {signingOut ? 'Signing out…' : 'Sign out'}
         </button>
       </header>
       {error !== null && <p role="alert">{error}</p>}
-      <Dashboard user={user} />
+      {profileOpen ? <ProfilePage user={user} onUserChange={setUser} /> : <Dashboard user={user} />}
     </>
   );
 }

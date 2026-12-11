@@ -42,7 +42,7 @@ struct AuthMiddleware {
 
   void before_handle(crow::request& request, crow::response& response, context& ctx) {
     if (request.method == crow::HTTPMethod::OPTIONS || !request.url.starts_with("/api/v1/") ||
-        request.url == "/api/v1/auth/login") {
+        request.url == "/api/v1/auth/login" || request.url == "/api/v1/auth/register") {
       return;
     }
     ctx.user = auth ? auth->validateSession(requestToken(request)) : std::nullopt;

@@ -1,6 +1,7 @@
 #include "homestr/services/database.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -22,6 +23,13 @@ namespace homestr {
 namespace {
 
 constexpr std::size_t RECENT_RUN_LIMIT = 10;
+
+// MariaDB's `uq_users_email` index compares ignoring case; the in-memory fake matches it.
+bool emailsEqual(const std::string& left, const std::string& right) {
+  return std::equal(
+      left.begin(), left.end(), right.begin(), right.end(),
+      [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+}
 
 std::string envOr(const char* key, std::string fallback) {
   const char* value = std::getenv(key);
@@ -115,6 +123,49 @@ std::optional<UserRecord> InMemoryDatabase::findUserByEmail(const std::string& e
     return std::nullopt;
   }
   return *match;
+}
+
+UserWriteStatus InMemoryDatabase::createUser(const UserRecord& user, const std::string&) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  // MariaDB's unique index is case-insensitive; match it.
+  const auto taken = std::any_of(users_.begin(), users_.end(), [&user](const UserRecord& other) {
+    return emailsEqual(other.email, user.email);
+  });
+  if (taken) {
+    return UserWriteStatus::EmailTaken;
+  }
+  users_.push_back(user);
+  return UserWriteStatus::Saved;
+}
+
+UserWriteStatus InMemoryDatabase::updateUser(const UserRecord& user, bool revokeSessions) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto match = std::find_if(users_.begin(), users_.end(),
+                                  [&user](const UserRecord& other) { return other.id == user.id; });
+  if (match == users_.end()) {
+    return UserWriteStatus::NotFound;
+  }
+  if (std::any_of(users_.begin(), users_.end(), [&](const UserRecord& other) {
+        return other.id != user.id && emailsEqual(other.email, user.email);
+      })) {
+    return UserWriteStatus::EmailTaken;
+  }
+  match->name = user.name;
+  match->email = user.email;
+  match->passwordHash = user.passwordHash;
+  if (revokeSessions) {
+    std::erase_if(sessions_, [&user](const auto& session) { return session.userId == user.id; });
+  }
+  return UserWriteStatus::Saved;
+}
+
+UserWriteStatus InMemoryDatabase::deleteUser(const std::string& userId) {
+  const std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (std::erase_if(users_, [&userId](const UserRecord& user) { return user.id == userId; }) == 0) {
+    return UserWriteStatus::NotFound;
+  }
+  std::erase_if(sessions_, [&userId](const auto& session) { return session.userId == userId; });
+  return UserWriteStatus::Saved;
 }
 
 bool InMemoryDatabase::updatePasswordHash(const std::string& email, const std::string& hash) {
@@ -577,6 +628,101 @@ class MariaDbDatabase : public Database {
     } catch (const sql::SQLException& error) {
       std::cerr << "[db] findUserByEmail: " << error.what() << '\n';
       return std::nullopt;
+    }
+  }
+
+  UserWriteStatus createUser(const UserRecord& user, const std::string& householdId) override {
+    constexpr int DUPLICATE_ENTRY = 1062;  // ER_DUP_ENTRY: uq_users_email
+    const auto lock = acquire();
+    try {
+      connection_->setAutoCommit(false);
+      std::unique_ptr<sql::PreparedStatement> insert(connection_->prepareStatement(
+          "INSERT INTO users (id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)"));
+      insert->setString(1, user.id);
+      insert->setString(2, user.name);
+      insert->setString(3, user.email);
+      insert->setString(4, user.passwordHash);
+      insert->setString(5, user.role);
+      insert->executeUpdate();
+      std::unique_ptr<sql::PreparedStatement> join(connection_->prepareStatement(
+          "INSERT INTO household_members (household_id, user_id, member_role) "
+          "VALUES (?, ?, 'member')"));
+      join->setString(1, householdId);
+      join->setString(2, user.id);
+      join->executeUpdate();
+      connection_->commit();
+      connection_->setAutoCommit(true);
+      return UserWriteStatus::Saved;
+    } catch (sql::SQLException& error) {  // getErrorCode() is not const
+      try {
+        connection_->rollback();
+        connection_->setAutoCommit(true);
+      } catch (const sql::SQLException&) {
+      }
+      if (error.getErrorCode() == DUPLICATE_ENTRY) {
+        return UserWriteStatus::EmailTaken;
+      }
+      std::cerr << "[db] account creation failed\n";
+      return UserWriteStatus::StorageError;
+    }
+  }
+
+  UserWriteStatus updateUser(const UserRecord& user, bool revokeSessions) override {
+    constexpr int DUPLICATE_ENTRY = 1062;  // ER_DUP_ENTRY: uq_users_email
+    const auto lock = acquire();
+    try {
+      connection_->setAutoCommit(false);
+      // MariaDB reports 0 affected rows for an unchanged row, so look the user up first.
+      std::unique_ptr<sql::PreparedStatement> find(
+          connection_->prepareStatement("SELECT id FROM users WHERE id = ? FOR UPDATE"));
+      find->setString(1, user.id);
+      std::unique_ptr<sql::ResultSet> rows(find->executeQuery());
+      if (!rows->next()) {
+        connection_->rollback();
+        connection_->setAutoCommit(true);
+        return UserWriteStatus::NotFound;
+      }
+      std::unique_ptr<sql::PreparedStatement> update(connection_->prepareStatement(
+          "UPDATE users SET name = ?, email = ?, password_hash = ? WHERE id = ?"));
+      update->setString(1, user.name);
+      update->setString(2, user.email);
+      update->setString(3, user.passwordHash);
+      update->setString(4, user.id);
+      update->executeUpdate();
+      if (revokeSessions) {
+        std::unique_ptr<sql::PreparedStatement> revoke(
+            connection_->prepareStatement("DELETE FROM sessions WHERE user_id = ?"));
+        revoke->setString(1, user.id);
+        revoke->executeUpdate();
+      }
+      connection_->commit();
+      connection_->setAutoCommit(true);
+      return UserWriteStatus::Saved;
+    } catch (sql::SQLException& error) {  // getErrorCode() is not const
+      try {
+        connection_->rollback();
+        connection_->setAutoCommit(true);
+      } catch (const sql::SQLException&) {
+      }
+      if (error.getErrorCode() == DUPLICATE_ENTRY) {
+        return UserWriteStatus::EmailTaken;
+      }
+      std::cerr << "[db] account update failed\n";
+      return UserWriteStatus::StorageError;
+    }
+  }
+
+  UserWriteStatus deleteUser(const std::string& userId) override {
+    const auto lock = acquire();
+    try {
+      // sessions and household_members cascade; rules.owner_user_id becomes NULL.
+      std::unique_ptr<sql::PreparedStatement> statement(
+          connection_->prepareStatement("DELETE FROM users WHERE id = ?"));
+      statement->setString(1, userId);
+      return statement->executeUpdate() > 0 ? UserWriteStatus::Saved : UserWriteStatus::NotFound;
+    } catch (const sql::SQLException&) {
+      std::cerr << "[db] account deletion failed\n";
+      return UserWriteStatus::StorageError;
     }
   }
 

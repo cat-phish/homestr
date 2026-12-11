@@ -88,6 +88,22 @@ std::optional<std::string> roomLabel(const nlohmann::json& value) {
   return trimmed;
 }
 
+// Cheap structural check on an already-normalized email: one '@' with text on
+// both sides, a dotted domain, printable ASCII only. Delivery is never verified.
+bool isPlausibleEmail(const std::string& email) {
+  const auto at = email.find('@');
+  if (email.size() > 255 || at == std::string::npos || at == 0 || at + 1 >= email.size() ||
+      email.find('@', at + 1) != std::string::npos) {
+    return false;
+  }
+  const auto dot = email.find('.', at + 1);
+  if (dot == std::string::npos || dot == at + 1 || email.back() == '.') {
+    return false;
+  }
+  return std::all_of(email.begin(), email.end(),
+                     [](unsigned char byte) { return byte > 0x20 && byte < 0x7f; });
+}
+
 crow::response saveRoomRequest(HomeStr& hub, const crow::request& request,
                                const std::optional<std::string>& id = std::nullopt) {
   const auto body = parseBody(request);
@@ -235,6 +251,44 @@ void ApiController::registerRoutes(App& app) {
         return response;
       });
 
+  CROW_ROUTE(app, "/api/v1/auth/register")
+      .methods(crow::HTTPMethod::POST)([this](const crow::request& request) {
+        const std::optional<nlohmann::json> body = parseBody(request);
+        if (!body) {
+          return errorResponse(400, "malformed JSON body");
+        }
+        for (const char* field : {"name", "email", "password"}) {
+          if (!body->contains(field) || !(*body)[field].is_string()) {
+            return errorResponse(400, "name, email and password must be strings");
+          }
+        }
+        // roomLabel trims and bounds a label to 100 characters, which suits a display name.
+        const auto name = roomLabel((*body)["name"]);
+        const std::string email = AuthService::normalizeEmail(body->at("email").get<std::string>());
+        const std::string password = body->at("password").get<std::string>();
+        if (!name || name->empty()) {
+          return errorResponse(400, "enter a name of up to 100 characters");
+        }
+        if (!isPlausibleEmail(email)) {
+          return errorResponse(400, "enter a valid email address of up to 255 characters");
+        }
+        if (password.size() < 8 || password.size() > 1024) {
+          return errorResponse(400, "a password of 8 to 1024 bytes is required");
+        }
+
+        const auto result = auth_.registerUser(*name, email, password, hub_.householdId());
+        if (result.status == RegisterStatus::EmailTaken) {
+          return errorResponse(409, "an account with this email already exists");
+        }
+        if (!result.session) {
+          return errorResponse(503, "could not create the account");
+        }
+        auto response = jsonResponse(201, {{"token", result.session->token},
+                                           {"user", result.session->user.toUser().toJson()}});
+        response.set_header("Cache-Control", "no-store");
+        return response;
+      });
+
   CROW_ROUTE(app, "/api/v1/auth/me")
   ([&app](const crow::request& request) {
     auto response =
@@ -242,6 +296,98 @@ void ApiController::registerRoutes(App& app) {
     response.set_header("Cache-Control", "no-store");
     return response;
   });
+
+  CROW_ROUTE(app, "/api/v1/auth/me")
+      .methods(crow::HTTPMethod::PATCH)([this, &app](const crow::request& request) {
+        const std::optional<nlohmann::json> body = parseBody(request);
+        if (!body) {
+          return errorResponse(400, "malformed JSON body");
+        }
+        ProfileChange change;
+        for (const char* field : {"name", "email", "newPassword", "currentPassword"}) {
+          if (body->contains(field) && !body->at(field).is_string()) {
+            return errorResponse(400, std::string{field} + " must be a string");
+          }
+        }
+        if (body->contains("name")) {
+          const auto name = roomLabel(body->at("name"));
+          if (!name || name->empty()) {
+            return errorResponse(400, "enter a name of up to 100 characters");
+          }
+          change.name = *name;
+        }
+        if (body->contains("email")) {
+          change.email = AuthService::normalizeEmail(body->at("email").get<std::string>());
+          if (!isPlausibleEmail(*change.email)) {
+            return errorResponse(400, "enter a valid email address of up to 255 characters");
+          }
+        }
+        if (body->contains("newPassword")) {
+          change.newPassword = body->at("newPassword").get<std::string>();
+          if (change.newPassword->size() < 8 || change.newPassword->size() > 1024) {
+            return errorResponse(400, "a password of 8 to 1024 bytes is required");
+          }
+        }
+        change.currentPassword = body->value("currentPassword", std::string{});
+        if (change.currentPassword.size() > 1024) {
+          return errorResponse(400, "currentPassword must be at most 1024 bytes");
+        }
+        if (!change.name && !change.email && !change.newPassword) {
+          return errorResponse(400, "provide a name, email or newPassword to change");
+        }
+
+        const auto& user = app.get_context<AuthMiddleware>(request).user;
+        const auto result = auth_.updateProfile(*user, change);
+        switch (result.status) {
+          case AccountChangeStatus::Changed:
+            break;
+          case AccountChangeStatus::WrongPassword:
+            // 403, not 401: a 401 would make the WebUI drop a perfectly valid session.
+            return errorResponse(403, "the current password is incorrect");
+          case AccountChangeStatus::Forbidden:
+            return errorResponse(403, "the administrator's email cannot be changed");
+          case AccountChangeStatus::EmailTaken:
+            return errorResponse(409, "an account with this email already exists");
+          case AccountChangeStatus::StorageError:
+            return errorResponse(503, "could not save the profile");
+        }
+        nlohmann::json payload{{"user", result.user->toUser().toJson()}};
+        if (result.token) {
+          payload["token"] = *result.token;
+        }
+        if (change.newPassword) {
+          expireClients();  // sockets opened with the revoked sessions
+        }
+        auto response = jsonResponse(200, payload);
+        response.set_header("Cache-Control", "no-store");
+        return response;
+      });
+
+  CROW_ROUTE(app, "/api/v1/auth/me")
+      .methods(crow::HTTPMethod::DELETE)([this, &app](const crow::request& request) {
+        const std::optional<nlohmann::json> body = parseBody(request);
+        if (!body || !body->contains("password") || !body->at("password").is_string()) {
+          return errorResponse(400, "password must be a string");
+        }
+        const auto password = body->at("password").get<std::string>();
+        if (password.size() > 1024) {
+          return errorResponse(400, "password must be at most 1024 bytes");
+        }
+        const auto& user = app.get_context<AuthMiddleware>(request).user;
+        switch (auth_.deleteAccount(*user, password)) {
+          case AccountChangeStatus::Changed:
+            expireClients();
+            return crow::response(204);
+          case AccountChangeStatus::WrongPassword:
+            return errorResponse(403, "the password is incorrect");
+          case AccountChangeStatus::Forbidden:
+            return errorResponse(403, "the administrator account cannot be deleted");
+          case AccountChangeStatus::EmailTaken:
+          case AccountChangeStatus::StorageError:
+            break;
+        }
+        return errorResponse(503, "could not delete the account");
+      });
 
   CROW_ROUTE(app, "/api/v1/auth/logout")
       .methods(crow::HTTPMethod::POST)([this](const crow::request& request) {

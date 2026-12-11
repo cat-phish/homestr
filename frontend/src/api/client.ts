@@ -9,6 +9,7 @@ import type {
   LightGroupOutcome,
   LightTimer,
   LoginResponse,
+  ProfileChange,
   RoomLayout,
   RuleRun,
   User,
@@ -21,6 +22,9 @@ import type {
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
 
 const TOKEN_KEY = 'homestr.token';
+
+/** Paths that run before a session exists: no bearer token, and a 401 is not a lost session. */
+const PUBLIC_PATHS: readonly string[] = ['/auth/login', '/auth/register'];
 
 export class ApiError extends Error {
   constructor(
@@ -47,18 +51,19 @@ export function invalidateSession(expectedToken: string | null = getToken()): vo
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
+  const isPublic = PUBLIC_PATHS.includes(path);
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
   if (init.body !== undefined) {
     headers.set('Content-Type', 'application/json');
   }
-  if (token !== null && path !== '/auth/login') {
+  if (token !== null && !isPublic) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
   const response = await fetch(`${BASE_URL}${path}`, { ...init, headers });
 
-  if (response.status === 401 && path !== '/auth/login') {
+  if (response.status === 401 && !isPublic) {
     invalidateSession(token);
   }
 
@@ -91,6 +96,16 @@ export const api = {
     return result;
   },
 
+  /** POST /auth/register -- creates a member account and stores its bearer token. */
+  async register(name: string, email: string, password: string): Promise<LoginResponse> {
+    const result = await request<LoginResponse>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ name, email, password }),
+    });
+    setToken(result.token);
+    return result;
+  },
+
   async logout(): Promise<void> {
     const token = getToken();
     await request<void>('/auth/logout', { method: 'POST' });
@@ -98,6 +113,31 @@ export const api = {
   },
 
   me: (): Promise<User> => request<User>('/auth/me'),
+
+  /**
+   * PATCH /auth/me -- a password change revokes every session, so the hub returns
+   * a fresh token, which replaces the stored one. Without it the session is over.
+   */
+  async updateProfile(change: ProfileChange): Promise<User> {
+    const previous = getToken();
+    const result = await request<{ user: User; token?: string }>('/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify(change),
+    });
+    if (result.token !== undefined) {
+      setToken(result.token);
+    } else if (change.newPassword !== undefined) {
+      invalidateSession(previous);
+    }
+    return result.user;
+  },
+
+  /** DELETE /auth/me -- ends the session once the account is gone. */
+  async deleteAccount(password: string): Promise<void> {
+    const token = getToken();
+    await request<void>('/auth/me', { method: 'DELETE', body: JSON.stringify({ password }) });
+    invalidateSession(token);
+  },
 
   getDashboard: (): Promise<Dashboard> => request<Dashboard>('/dashboard'),
 

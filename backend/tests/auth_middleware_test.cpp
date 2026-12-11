@@ -21,7 +21,7 @@ class AuthMiddlewareTest : public ::testing::Test {
   std::string token_;
 };
 
-TEST_F(AuthMiddlewareTest, ProtectsEveryApiRouteExceptLogin) {
+TEST_F(AuthMiddlewareTest, ProtectsEveryApiRouteExceptLoginAndRegistration) {
   for (const auto* path : {"/api/v1/dashboard", "/api/v1/devices", "/api/v1/rules",
                            "/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/ws"}) {
     crow::request request;
@@ -34,8 +34,8 @@ TEST_F(AuthMiddlewareTest, ProtectsEveryApiRouteExceptLogin) {
   }
 }
 
-TEST_F(AuthMiddlewareTest, LeavesHealthLoginAndPreflightPublic) {
-  for (const auto* path : {"/healthz", "/api/v1/auth/login"}) {
+TEST_F(AuthMiddlewareTest, LeavesHealthLoginRegistrationAndPreflightPublic) {
+  for (const auto* path : {"/healthz", "/api/v1/auth/login", "/api/v1/auth/register"}) {
     crow::request request;
     request.url = path;
     crow::response response;

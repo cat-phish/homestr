@@ -202,6 +202,66 @@ TEST(InMemoryDatabaseConnectionTest, ConnectIsIdempotent) {
   EXPECT_TRUE(database.isConnected());
 }
 
+TEST_F(InMemoryDatabaseTest, CreateUserStoresTheAccountAndRejectsADuplicateEmailIgnoringCase) {
+  EXPECT_EQ(database_.createUser(makeUserRecord("ada@homestr.local"), "house-1"),
+            UserWriteStatus::Saved);
+  const auto found = database_.findUserByEmail("ada@homestr.local");
+  ASSERT_TRUE(found);
+  EXPECT_EQ(found->role, "user");
+
+  auto other = makeUserRecord("ADA@homestr.local");
+  other.id = "user-2";
+  EXPECT_EQ(database_.createUser(other, "house-1"), UserWriteStatus::EmailTaken);
+  EXPECT_FALSE(database_.findUserByEmail("ADA@homestr.local"));
+}
+
+TEST_F(InMemoryDatabaseTest, UpdateUserRewritesTheProfileAndRevokesSessionsOnRequest) {
+  ASSERT_EQ(database_.createUser(makeUserRecord("ada@homestr.local"), "house-1"),
+            UserWriteStatus::Saved);
+  ASSERT_TRUE(database_.saveSession({"token-hash", "user-1", 100}, "$argon2id$placeholder"));
+
+  auto edited = makeUserRecord("ADA.L@homestr.local");
+  edited.name = "Ada Lovelace";
+  EXPECT_EQ(database_.updateUser(edited, false), UserWriteStatus::Saved);
+  EXPECT_TRUE(database_.findSessionUser("token-hash", 0));
+  const auto found = database_.findUserByEmail("ADA.L@homestr.local");
+  ASSERT_TRUE(found);
+  EXPECT_EQ(found->name, "Ada Lovelace");
+
+  edited.passwordHash = "$argon2id$replacement";
+  EXPECT_EQ(database_.updateUser(edited, true), UserWriteStatus::Saved);
+  EXPECT_FALSE(database_.findSessionUser("token-hash", 0));
+  EXPECT_EQ(database_.findUserByEmail("ADA.L@homestr.local")->passwordHash,
+            "$argon2id$replacement");
+}
+
+TEST_F(InMemoryDatabaseTest, UpdateUserRejectsAnotherAccountsEmailAndUnknownIds) {
+  ASSERT_EQ(database_.createUser(makeUserRecord("ada@homestr.local"), "house-1"),
+            UserWriteStatus::Saved);
+  auto second = makeUserRecord("grace@homestr.local");
+  second.id = "user-2";
+  ASSERT_EQ(database_.createUser(second, "house-1"), UserWriteStatus::Saved);
+
+  second.email = "ADA@homestr.local";
+  EXPECT_EQ(database_.updateUser(second, false), UserWriteStatus::EmailTaken);
+  EXPECT_TRUE(database_.findUserByEmail("grace@homestr.local"));
+
+  second.id = "missing";
+  second.email = "free@homestr.local";
+  EXPECT_EQ(database_.updateUser(second, false), UserWriteStatus::NotFound);
+}
+
+TEST_F(InMemoryDatabaseTest, DeleteUserRemovesTheAccountAndItsSessions) {
+  ASSERT_EQ(database_.createUser(makeUserRecord("ada@homestr.local"), "house-1"),
+            UserWriteStatus::Saved);
+  ASSERT_TRUE(database_.saveSession({"token-hash", "user-1", 100}, "$argon2id$placeholder"));
+
+  EXPECT_EQ(database_.deleteUser("user-1"), UserWriteStatus::Saved);
+  EXPECT_FALSE(database_.findUserByEmail("ada@homestr.local"));
+  EXPECT_FALSE(database_.findSessionUser("token-hash", 0));
+  EXPECT_EQ(database_.deleteUser("user-1"), UserWriteStatus::NotFound);
+}
+
 TEST_F(InMemoryDatabaseTest, RoomAssignmentIsScopedAndSurvivesDeviceStateWrites) {
   auto light = makeDeviceRecord();
   ASSERT_TRUE(database_.saveDevice(light));
