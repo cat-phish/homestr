@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
   // crash-looping.
   bool started = false;
   for (int attempt = 1; attempt <= DB_CONNECT_ATTEMPTS && !started; ++attempt) {
-    started = hub.start(DEFAULT_HOUSEHOLD);
+    started = setPassword ? hub.database().connect() : hub.start(DEFAULT_HOUSEHOLD);
     if (!started) {
       std::cerr << "[hub] database not ready (attempt " << attempt << "/" << DB_CONNECT_ATTEMPTS
                 << "), retrying in " << DB_RETRY_DELAY.count() << "s\n";

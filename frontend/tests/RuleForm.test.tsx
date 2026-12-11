@@ -51,6 +51,49 @@ function setup() {
   return { create, onSaved, onCancel };
 }
 
+it('saves a typed condition independently of the device-state trigger', async () => {
+  const { create } = setup();
+  await userEvent.type(screen.getByLabelText('Routine name'), 'Watch the kitchen');
+  await userEvent.selectOptions(screen.getByLabelText('When to run'), 'DEVICE_STATE');
+  await userEvent.selectOptions(screen.getByLabelText('Trigger device'), 'light-1');
+  await userEvent.click(screen.getByLabelText('Only run if'));
+  await userEvent.selectOptions(screen.getByLabelText('Condition device'), 'speaker-1');
+  await userEvent.selectOptions(screen.getByLabelText('Condition property'), 'volume');
+  fireEvent.change(screen.getByLabelText('Equals'), { target: { value: '30' } });
+  await userEvent.selectOptions(action(1).getByLabelText('Device'), 'light-1');
+  await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      trigger: { deviceId: 'light-1', attribute: 'powerOn', equals: true },
+      condition: { deviceId: 'speaker-1', attribute: 'volume', equals: 30 },
+    }),
+  );
+});
+
+it('shows a removed condition source and lets an editor clear it', async () => {
+  const rule: AutomationRule = {
+    id: 'bedtime',
+    name: 'Bedtime',
+    enabled: true,
+    triggerType: 'SCHEDULE',
+    trigger: { cron: '0 22 * * *' },
+    condition: { deviceId: 'removed-light', attribute: 'powerOn', equals: true },
+    actions: [{ deviceId: 'light-1', command: 'turnOff', params: {} }],
+  };
+  const update = vi.spyOn(api, 'updateRule').mockResolvedValue({ ...rule, condition: null });
+  render(<RuleForm devices={devices} rule={rule} onSaved={vi.fn()} onCancel={vi.fn()} />);
+  expect(screen.getByLabelText('Condition device')).toHaveDisplayValue(
+    'Missing device (removed-light)',
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+  expect(update).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent('Select a condition device and property.');
+  await userEvent.click(screen.getByLabelText('Only run if'));
+  await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+  expect(update).toHaveBeenCalledOnce();
+  expect(update.mock.calls[0]?.[1]).not.toHaveProperty('condition');
+});
+
 describe('manual routine creation', () => {
   it('saves trimmed names, supported parameters, and the chosen action order', async () => {
     const { create, onSaved } = setup();
@@ -244,6 +287,68 @@ describe('automatic routine triggers', () => {
     expect(create.mock.calls[0]?.[0]).toMatchObject({
       triggerType: 'SCHEDULE',
       trigger: { cron: '30 22 * * 1,2,3,4,5', timezone: 'America/Los_Angeles' },
+    });
+  });
+
+  it('switches a fixed schedule to sunset and saves the coordinates and signed offset', async () => {
+    const rule: AutomationRule = {
+      id: 'porch',
+      name: 'Porch light',
+      enabled: true,
+      triggerType: 'SCHEDULE',
+      trigger: { cron: '0 18 * * 1', timezone: 'America/Los_Angeles' },
+      actions: [{ deviceId: 'light-1', command: 'turnOn', params: {} }],
+    };
+    const update = vi.spyOn(api, 'updateRule').mockResolvedValue(rule);
+    render(<RuleForm devices={devices} rule={rule} onSaved={vi.fn()} onCancel={vi.fn()} />);
+    await userEvent.selectOptions(screen.getByLabelText('Schedule type'), 'solar');
+    fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '34.0522' } });
+    fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '-118.2437' } });
+    fireEvent.change(screen.getByLabelText('Offset (minutes)'), { target: { value: '-20' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+    expect(update).toHaveBeenCalledWith('porch', {
+      name: rule.name,
+      triggerType: 'SCHEDULE',
+      trigger: {
+        timezone: 'America/Los_Angeles',
+        solar: {
+          event: 'sunset',
+          offsetMinutes: -20,
+          weekdays: [1],
+          latitude: 34.0522,
+          longitude: -118.2437,
+        },
+      },
+      actions: rule.actions,
+    });
+  });
+
+  it('loads the saved solar settings and can switch to a fixed schedule', async () => {
+    const rule: AutomationRule = {
+      id: 'porch',
+      name: 'Porch light',
+      enabled: false,
+      triggerType: 'SCHEDULE',
+      trigger: {
+        timezone: 'UTC',
+        solar: { event: 'sunrise', offsetMinutes: 20, weekdays: [2], latitude: 0, longitude: 0 },
+      },
+      actions: [{ deviceId: 'light-1', command: 'turnOn', params: {} }],
+    };
+    const update = vi.spyOn(api, 'updateRule').mockResolvedValue(rule);
+    render(<RuleForm devices={devices} rule={rule} onSaved={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByLabelText('Solar event')).toHaveValue('sunrise');
+    expect(screen.getByLabelText('Offset (minutes)')).toHaveValue(20);
+    expect(screen.getByLabelText('Latitude')).toHaveValue(0);
+    expect(screen.getByLabelText('Longitude')).toHaveValue(0);
+    expect(screen.getByLabelText('Tuesday')).toBeChecked();
+    await userEvent.selectOptions(screen.getByLabelText('Schedule type'), 'clock');
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+    expect(update).toHaveBeenCalledWith('porch', {
+      name: rule.name,
+      triggerType: 'SCHEDULE',
+      trigger: { timezone: 'UTC', cron: '0 22 * * 2' },
+      actions: rule.actions,
     });
   });
 

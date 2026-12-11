@@ -45,6 +45,8 @@ const dashboardWith = (device: Light): DashboardPayload => ({
   householdId: 'home',
   devices: [device],
   rules: [],
+  rooms: [],
+  lightTimers: [],
 });
 
 const socketAt = (index: number): FakeSocket => {

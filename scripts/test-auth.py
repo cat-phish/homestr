@@ -52,7 +52,8 @@ def main():
             return json.loads(data) if data else None
 
     def core_rule(rule):
-        return {key: value for key, value in rule.items() if key != 'nextRunAt'}
+        return {key: value for key, value in rule.items()
+                if key not in {'nextRunAt', 'recentRuns'} and (key != 'condition' or value is not None)}
 
     def rules_by_id(records):
         return {entry['id']: core_rule(entry) for entry in records}
@@ -102,8 +103,10 @@ def main():
 
     # Every protected route rejects missing or invented credentials.
     for path, method in [('/dashboard', 'GET'), ('/devices', 'GET'), ('/devices', 'POST'),
-                         ('/devices/discover', 'GET'), ('/devices/unknown', 'GET'),
+                         ('/rooms', 'POST'), ('/rooms/unknown', 'PATCH'), ('/rooms/unknown', 'DELETE'),
+                         ('/devices/unknown/room', 'PUT'), ('/devices/discover', 'GET'), ('/devices/unknown', 'GET'),
                          ('/devices/unknown', 'DELETE'), ('/devices/unknown/commands', 'POST'),
+                         ('/light-groups/off', 'POST'),
                          ('/rules', 'GET'), ('/rules', 'POST'), ('/rules/unknown/enabled', 'PUT'),
                          ('/rules/unknown/trigger', 'POST'), ('/auth/me', 'GET'),
                          ('/auth/logout', 'POST')]:
@@ -161,6 +164,53 @@ def main():
     rule['enabled'] = False
     expected_rules = {entry['id']: entry for entry in [rule, disabled_rule, empty_rule]}
 
+    # Room changes reach regular members live. Device assignments survive state writes.
+    assert request('/dashboard', member)['rooms'] == []
+    ws_member = WebSocket(member)
+    ws_member.frame()
+
+    def assert_room_snapshot(rooms):
+        opcode, payload = ws_member.frame()
+        event = json.loads(payload)
+        assert opcode == 1 and event['type'] == 'snapshot'
+        assert event['payload']['rooms'] == rooms
+
+    labels = {'name': ' Kitchen ', 'floor': ' Ground '}
+    request('/rooms', member, 'POST', labels, expected=403)
+    request('/rooms', admin, 'POST', {'name': '   '}, expected=400)
+    request('/rooms', admin, 'POST', {'name': 'x' * 101}, expected=400)
+    rooms = request('/rooms', admin, 'POST', labels, expected=201)['rooms']
+    assert len(rooms) == 1
+    room = rooms[0]
+    assert room == {'id': room['id'], 'name': 'Kitchen', 'floor': 'Ground', 'deviceIds': []}
+    room_path = '/rooms/' + room['id']
+    assignment = '/devices/auth-test-device/room'
+    assert_room_snapshot(rooms)
+    request(room_path, member, 'PATCH', labels, expected=403)
+    request(room_path, member, 'DELETE', expected=403)
+    request(assignment, member, 'PUT', {'roomId': room['id']}, expected=403)
+    request(assignment, admin, 'PUT', {'roomId': 'unknown'}, expected=404)
+    rooms = request(assignment, admin, 'PUT', {'roomId': room['id']})['rooms']
+    assert rooms[0]['deviceIds'] == ['auth-test-device']
+    assert_room_snapshot(rooms)
+    rooms = request(room_path, admin, 'PATCH', {'name': 'Galley'})['rooms']
+    assert rooms[0] == dict(room, name='Galley', floor=None, deviceIds=['auth-test-device'])
+    assert_room_snapshot(rooms)
+    request('/light-groups/off', member, 'POST', {'roomId': room['id'], 'floor': 'Ground'},
+            expected=400)
+    assert request('/light-groups/off', member, 'POST', {'floor': 'Ground'}) == {'results': []}
+    result = request('/light-groups/off', member, 'POST', {'roomId': room['id']})
+    assert result == {'results': [{'deviceId': device['id'], 'name': device['name'], 'ok': True}]}
+    opcode, payload = ws_member.frame()
+    event = json.loads(payload)
+    assert opcode == 1 and event['type'] == 'device_state' and not event['device']['powerOn']
+    audit = sql("SELECT actor_id FROM device_events WHERE device_id = 'auth-test-device' "
+                "AND command = 'turnOff' AND succeeded = 1;")
+    assert audit.splitlines() == ['actor_id', 'auth-test-member']
+    ws_member.close()
+    request('/devices/auth-test-device/commands', member, 'POST', {'command': 'turnOn'})
+    assert request('/dashboard', member)['rooms'] == rooms
+
     digest = hashlib.sha256(admin.encode()).hexdigest()
     assert digest in sql('SELECT token_hash FROM sessions;')
     assert admin not in sql('SELECT token_hash FROM sessions;')
@@ -203,6 +253,11 @@ def main():
     assert request('/devices/auth-test-device', admin)['powerOn']
     assert rules_by_id(request('/rules', admin)['rules']) == expected_rules
     assert rules_by_id(request('/dashboard', admin)['rules']) == expected_rules
+    assert request('/dashboard', member)['rooms'] == rooms
+    assert request(room_path, admin, 'DELETE')['rooms'] == []
+    assert request('/dashboard', member)['rooms'] == []
+    assert request('/devices/auth-test-device', member)['id'] == 'auth-test-device'
+    assert rules_by_id(request('/rules', member)['rules']) == expected_rules
     request('/rules/auth-test-rule/trigger', admin, 'POST', expected=404)
     assert request('/devices/auth-test-device', admin)['powerOn']
     request('/rules/auth-test-rule/enabled', admin, 'PUT', {'enabled': True})
@@ -217,7 +272,11 @@ def main():
     else:
         raise AssertionError('Backend did not recover after second restart')
     assert rules_by_id(request('/rules', admin)['rules']) == expected_rules
-    request('/rules/auth-test-rule/trigger', admin, 'POST')
+    report = request('/rules/auth-test-rule/trigger', admin, 'POST')
+    manual_rule = next(entry for entry in request('/rules', admin)['rules'] if entry['id'] == rule['id'])
+    run_history = manual_rule['recentRuns']
+    assert len(run_history) == 1 and run_history[0]['status'] == 'SUCCEEDED'
+    assert run_history[0]['triggerType'] == 'MANUAL' and run_history[0]['actions'] == report['actions']
     state = request('/devices/auth-test-device', admin)
     assert not state['powerOn'] and state['brightness'] == 17
 
@@ -249,7 +308,7 @@ def main():
     request('/devices/auth-test-device', admin, 'DELETE', expected=204)
     sql("DELETE FROM automation_rules WHERE id IN ('auth-test-rule', 'auth-disabled-rule', 'auth-empty-rule');")
     print('PASS: ordered rule persistence, enabled-state recovery, atomic rollback, login, route guards, roles, audit attribution, token hashing, WebSocket auth, '
-          'logout, expiry, restart persistence, and password rotation')
+          'logout, expiry, room layout, restart persistence, and password rotation')
 
 
 if __name__ == '__main__':

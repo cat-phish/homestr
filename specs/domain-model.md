@@ -123,6 +123,26 @@ existed. `metadata` never holds credentials; those come from the environment.
     (`devices.household_id`, `NULL` while a device is discovered but not yet
     registered)
 
+### Rooms
+
+- Each room belongs to the household loaded by the hub. A room has a stable ID,
+  a name, and an optional floor label. Names and floor labels are trimmed and
+  limited to 100 characters. Rooms may share a name.
+- A registered device has at most one room in the same household. Existing
+  devices start unassigned. Room deletion clears the assignment and preserves
+  the device registration, activity, and routine references.
+- All household members can view the layout. The administrator can create,
+  edit, and delete rooms and assign or unassign devices. Labels belong to HomeStr.
+- Dashboard snapshots include rooms and their device IDs. The WebUI groups
+  rooms by their floor label, puts unlabeled rooms under **No floor**, and puts
+  devices with no room under **Unassigned**. Pinned shortcuts still point to
+  the device cards.
+- Any household member can use **All lights off** in a room or across all
+  rooms with the same named floor. The hub reads membership when it receives
+  the request and sends an individual command for each registered light.
+  The usual device activity records the signed-in user and the outcome.
+  The dashboard shows the name and error of each light that failed.
+
 ### Aggregates & System Control
 
 - **HomeStr** (central controller):
@@ -148,11 +168,14 @@ existed. `metadata` never holds credentials; those come from the environment.
 - **AutomationRule**:
   - Attributes: `id: UUID`, `name: string`, `enabled: bool`,
     `triggerType: enum('SCHEDULE','DEVICE_STATE','MANUAL')`,
-    `trigger: json`, `actions: List<RuleAction>`
+    `trigger: json`, `condition: RuleCondition?`, `actions: List<RuleAction>`
   - Operations: `evaluate(event)`, `execute()`, `enable()`, `disable()`
   - Invariant: a disabled rule never matches and `execute()` yields no actions.
 - **RuleAction**: `deviceId: UUID`, `command: string`, `params: json`,
   ordered by `automation_actions.sequence_no`.
+- **RuleCondition**: `deviceId: UUID`, `attribute: string`, and typed `equals`,
+  using the same device properties and value types as device-state triggers.
+  Only scheduled and device-state routines can have a condition.
 
 ---
 
@@ -221,6 +244,26 @@ Admin-only, from the device card in the WebUI.
 3. On success the controller broadcasts a `device_state` WebSocket frame, so
    every open WebUI reflects the change without polling.
 
+### One-shot light timers
+
+- A household member can schedule a registered light to turn off in 1–86,400
+  seconds. The hub stores the latest timer per light in `light_timers`, including
+  its unique ID, household, creator ID, UTC deadline, and status. The deadline
+  is calculated by the hub and stored in Unix seconds. Starting a new timer
+  replaces the latest terminal outcome. Removing the light deletes its timer.
+- `PENDING` and `CLAIMED` timers prevent another timer from being created for the
+  same light. The creator or an admin can cancel a pending timer by ID, changing
+  it to `CANCELLED`. A cancellation that races the claim succeeds only if it
+  changes the stored status first.
+- Each scheduler tick transitions a due timer from `PENDING` to `CLAIMED` before
+  calling the existing `turnOff` command as the system. It records `SUCCEEDED`
+  or `FAILED` after dispatch. On startup the hub marks pending deadlines at or
+  before recovery time as `MISSED` and remaining claims as `UNKNOWN`. Neither is
+  dispatched. Future pending timers still run with the dashboard closed.
+- Dashboard snapshots carry the latest timer per light, including outcomes.
+  The WebUI derives its countdown from the saved deadline and refreshes timer
+  state from the next snapshot on reconnect.
+
 ### Routines in the WebUI
 
 - Create a routine with a trimmed name (1–100 characters), client UUID, and at
@@ -236,6 +279,11 @@ Admin-only, from the device card in the WebUI.
   JSON types; invalid/missing selections block saving.
 - Manual routines retain Run controls. All types can be enabled/disabled. Save,
   toggle, and automatic execution refresh rule metadata for connected dashboards.
+- Saved manual routines can be previewed even when disabled. The preview lists
+  saved actions in order with their commands and parameters. It shows each
+  target's state from the dashboard and flags missing or unavailable targets and
+  potentially outdated state during reconnect. The state can change before Run.
+  Opening and closing the preview sends no requests and creates no activity.
 - Edit a saved routine using its current definition. Saving keeps its ID,
   enabled state, and last scheduled run claim. The scheduler recalculates its
   next run. A failed write keeps the previous routine and the open form.
@@ -263,18 +311,32 @@ Admin-only, from the device card in the WebUI.
 
 ### Automatic trigger execution
 
-- Schedules use five numeric cron fields: minute, hour, day-of-month, month,
+- Clock schedules use five numeric cron fields: minute, hour, day-of-month, month,
   weekday (Sunday=0 through Saturday=6), with wildcards, lists, ranges and steps.
   Both day fields must match. Validate with croncpp. Timezone conversion uses the
   system IANA timezone database through date-tz, without changing process `TZ`.
   Legacy schedules without `timezone` use UTC.
+- A solar schedule stores `timezone` and a `solar` object in the existing
+  `SCHEDULE` trigger payload. The object contains `event` (`sunrise` or
+  `sunset`), `offsetMinutes` (an integer from -1440 to 1440), `weekdays` (one or
+  more distinct integers, Sunday=0 through Saturday=6), `latitude` (-90 to 90),
+  and `longitude` (-180 to 180). Positive coordinates are north and east.
+- The hub calculates apparent sunrise and sunset locally from the coordinates.
+  It filters by the event's date in the configured IANA timezone before adding
+  the offset as elapsed minutes, then rounds the result to the nearest UTC
+  minute. It skips dates without the chosen event and searches up to 366 days
+  ahead. An enabled solar schedule can have a null `nextRunAt` when no event
+  matches in that window. The hub checks the window again on the next UTC day.
 - A server timer calls `HomeStr::tickSchedules(now)` every second. It executes
   only due occurrences in the current minute, never catches up missed runs, and
   recomputes future occurrences after a clock jump. New/enabled/restored rules
   are planned strictly after the current instant. Disabled rules do not run.
-- Skip nonexistent spring-forward local times. At fall-back, run only the first
-  occurrence of a repeated local minute. `nextRunAt` is an optional, nullable
-  ISO-8601 UTC timestamp in schedule rule JSON; disabled schedules have null.
+- Clock schedules skip nonexistent spring-forward local times and run only at
+  the first occurrence of a repeated local minute at fall-back. Solar schedules
+  use the calculated UTC instant through timezone changes. `nextRunAt` is an
+  optional, nullable ISO-8601 UTC timestamp in schedule rule JSON. Disabled
+  schedules have null. The dashboard shows the solar event and offset, and
+  formats the next run in the routine's timezone.
 - Before dispatch, atomically claim the scheduled UTC minute in existing
   `automation_rules.last_fired_at`, conditioned on enabled state and prior claim.
   Restore this watermark at startup. This is at-most-once dispatch: a crash after
@@ -283,8 +345,8 @@ Admin-only, from the device card in the WebUI.
   after releasing device/database locks. The hub broadcasts the new state and
   offers a DEVICE_STATE event to the engine. Failed/no-op commands and startup
   hydration do not fire state rules. Automation actions also emit changes.
-- Equality conditions fire when the watched value enters the matching state,
-  not on unrelated updates while it already matches. An API condition with no
+- Equality triggers fire when the watched value enters the matching state,
+  not on unrelated updates while it already matches. An API trigger with no
   `equals` watches changes to its attribute (or any change if no attribute given).
   Validate source devices, supported properties, and comparison types on creation.
 - Serialize command/trigger dispatch in the hub. Queue descendant state events
@@ -299,7 +361,10 @@ Admin-only, from the device card in the WebUI.
 ### Rule persistence
 
 - `RuleRecord` stores the rule ID, household ID, name, enabled state, trigger
-  type/payload, and ordered action list. Scheduled rule JSON additionally includes next-run metadata.
+  type/payload, optional condition, and ordered action list. Scheduled rule
+  JSON additionally includes next-run metadata. Existing rules have a null
+  condition. The condition keeps its source ID when the device is removed so
+  the editor can show the missing reference and let the user replace or clear it.
 - `Database::listRules(householdId)` returns only that household's complete
   records, ordered by rule ID and action sequence. An empty list is successful;
   a read failure is distinct and prevents hub startup with an incomplete list.
@@ -316,16 +381,55 @@ Admin-only, from the device card in the WebUI.
 - Rule reads return a snapshot by value; mutations are synchronized so concurrent
   creates/toggles cannot race with dashboard reads or execution.
 
+### Automation run history
+
+- Each dispatched routine has its own row in `automation_runs`. It belongs to
+  the current household and routine, and captures the trigger type and
+  configuration at dispatch, the UTC start time, status, and ordered action
+  outcomes. A device-state run caused by an automation command stores the ID
+  of the run that issued that command. A run keeps this ID even if the source
+  routine is deleted. Deleting a routine deletes its own history.
+- Insert a `RUNNING` row before the first action. Complete it with
+  `SUCCEEDED` if every attempted action succeeded, `FAILED` if any failed,
+  or `TRUNCATED` if the chain's action budget cut this routine short. Store
+  the same action outcomes as the manual response, in execution order and
+  only for this routine. The immediate manual response still covers the chain.
+- Record a condition that prevents dispatch as `SKIPPED`, with an empty action
+  list and a reason showing whether the source is missing, the source or
+  property is unavailable, or the value differs.
+- At hub startup, mark unfinished rows for the loaded household `INCOMPLETE`.
+  Action outcomes are saved together at completion, so an incomplete run
+  may have changed a device even when no results were recorded. History writes
+  are best effort and separate from command dispatch and scheduled claims.
+  Startup recovery does not dispatch or replay actions.
+- Rule responses and dashboard snapshots show at most ten runs per routine,
+  newest first by dispatch order. The hub pushes a fresh dashboard snapshot
+  after a chain records history. The WebUI shows the last run and allows
+  users to expand its results and browse earlier runs.
+
 ### Automation
 
 1. The scheduler (`SCHEDULE`) or a device state change (`DEVICE_STATE`) produces
    a `TriggerEvent`.
 2. `HomeStr::handleEvent()` offers the event to every rule; each rule's
    `evaluate()` decides for itself (disabled rules decline).
-3. Matching actions dispatch through the hub and device manager with RULE actor
+3. After a match, the hub checks the optional condition once, just before
+   dispatch, against its latest device snapshot. The source must be online and
+   the property must equal the saved value. A skipped rule consumes its place
+   in the event chain and, for schedules, the occurrence's durable claim. The
+   next occurrence follows the normal schedule.
+4. Matching actions dispatch through the hub and device manager with RULE actor
    attribution; resulting state events are queued within the same bounded chain.
 
 ---
+
+### Dashboard pins
+
+The WebUI stores pinned device and routine IDs in browser storage under the
+signed-in account ID. The Pinned section links to the current dashboard cards,
+using their live names. A successful dashboard refresh drops IDs that are no
+longer present. Invalid preferences are ignored. If browser storage is
+unavailable, pins work for the current session.
 
 ## 3. Open items
 
@@ -334,8 +438,7 @@ Tracked here so the specs stay ahead of the code:
 - LAN discovery of bridges and other device families (mDNS/SSDP). Hue lights
   are discovered from a bridge configured by hand; finding the bridge (SSDP or
   N-UPnP) and link-button pairing (`POST /api`) from the WebUI are not built.
-- Rooms: HomeStr has no room concept. Hue rooms (bridge groups) are not
-  imported, and the driver controls single lights only.
+- Hue room import.
 - A failed discovery source is only logged; the WebUI cannot tell "nothing
   found" from "bridge unreachable".
 - Registration does not carry the discovered power state, so a light that is on

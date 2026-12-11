@@ -1,4 +1,4 @@
-import type { AutomationRule, Device } from '@/types';
+import type { AutomationRule, Device, RuleCondition, SolarSchedule } from '@/types';
 
 export interface TriggerProperty {
   value: string;
@@ -34,7 +34,9 @@ export function nextRunLabel(rule: AutomationRule): string {
     return 'Schedule paused';
   }
   if (!rule.nextRunAt) {
-    return 'No next run available';
+    return rule.trigger.solar
+      ? `No matching ${rule.trigger.solar.event} in the next 366 days`
+      : 'No next run available';
   }
   const timezone = typeof rule.trigger.timezone === 'string' ? rule.trigger.timezone : 'UTC';
   try {
@@ -51,22 +53,39 @@ export function nextRunLabel(rule: AutomationRule): string {
   }
 }
 
+export function solarScheduleLabel(solar: SolarSchedule): string {
+  const { event, offsetMinutes } = solar;
+  if (offsetMinutes === 0) {
+    return event === 'sunrise' ? 'At sunrise' : 'At sunset';
+  }
+  return `${Math.abs(offsetMinutes)} min ${offsetMinutes < 0 ? 'before' : 'after'} ${event}`;
+}
+
+function propertyValueLabel(attribute: unknown, expected: unknown): string {
+  if (typeof expected === 'boolean') {
+    if (attribute === 'connected') {
+      return expected ? 'connected' : 'disconnected';
+    }
+    return expected ? 'on' : 'off';
+  }
+  return typeof expected === 'string' || typeof expected === 'number' ? String(expected) : '';
+}
+
 export function stateTriggerLabel(rule: AutomationRule, devices: Device[]): string {
   const source = devices.find((device) => device.id === rule.trigger.deviceId);
   const property = triggerProperties(source).find(
     (entry) => entry.value === rule.trigger.attribute,
   );
-  const expected = rule.trigger.equals;
-  let value = typeof expected === 'string' || typeof expected === 'number' ? String(expected) : '';
-  if (typeof expected === 'boolean') {
-    value =
-      rule.trigger.attribute === 'connected'
-        ? expected
-          ? 'connected'
-          : 'disconnected'
-        : expected
-          ? 'on'
-          : 'off';
-  }
+  const value = propertyValueLabel(rule.trigger.attribute, rule.trigger.equals);
   return `When ${source?.name ?? 'unavailable device'} ${property?.label.toLowerCase() ?? 'state'} ${value === '' ? 'changes' : `becomes ${value}`}`;
+}
+
+export function conditionLabel(condition: RuleCondition, devices: Device[]): string {
+  const source = devices.find((device) => device.id === condition.deviceId);
+  if (source === undefined) {
+    return `Condition source missing (${condition.deviceId})`;
+  }
+  const property = triggerProperties(source).find((entry) => entry.value === condition.attribute);
+  const label = property?.label.toLowerCase() ?? condition.attribute;
+  return `Only if ${source.name} ${label} is ${propertyValueLabel(condition.attribute, condition.equals)}`;
 }

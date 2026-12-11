@@ -32,11 +32,12 @@ TriggerType parseTriggerType(std::string_view text) {
 }
 
 AutomationRule::AutomationRule(std::string id, std::string name, TriggerType triggerType,
-                               nlohmann::json triggerPayload)
+                               nlohmann::json triggerPayload, nlohmann::json condition)
     : id_(std::move(id)),
       name_(std::move(name)),
       triggerType_(triggerType),
-      triggerPayload_(std::move(triggerPayload)) {}
+      triggerPayload_(std::move(triggerPayload)),
+      condition_(std::move(condition)) {}
 
 void AutomationRule::addAction(RuleAction action) {
   actions_.push_back(std::move(action));
@@ -50,7 +51,7 @@ bool AutomationRule::evaluate(const TriggerEvent& event) const {
   switch (triggerType_) {
     case TriggerType::Schedule:
       // The scheduler is the only source of schedule ticks; it has already
-      // matched the cron expression against the clock before calling in.
+      // matched the configured schedule against the clock before calling in.
       return event.kind == "schedule" && event.data.value("ruleId", std::string{}) == id_;
 
     case TriggerType::DeviceState: {
@@ -103,6 +104,7 @@ nlohmann::json AutomationRule::toJson() const {
           {"enabled", enabled_},
           {"triggerType", toString(triggerType_)},
           {"trigger", triggerPayload_},
+          {"condition", condition_},
           {"actions", std::move(actions)}};
 }
 

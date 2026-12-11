@@ -32,7 +32,9 @@ at registration time, and "turn on the light" means "record that the light is on
 | Commands applied to the model and persisted to the subtype tables | Device I/O: Hue lights only |
 | Audit trail in `device_events`, failures included | Discovery: Hue bridge lights only; no LAN scan |
 | Dashboard push; scheduled and device-state execution with chain limits | Physical device state monitoring |
-| WebUI manual/scheduled/device-state creation, action ordering, next run, Run and toggles | Rule editing endpoint |
+| Routine creation and editing, next runs, manual runs and persistent run history | |
+| Browser-local dashboard pins for devices and routines | Pins shared across browsers |
+| Household rooms, floor grouping, and grouped light controls | Hue room import |
 | Backend and frontend unit suites; disposable-stack auth smoke test | Single hard-coded household |
 
 Every gap is also tracked under "Open items" in
@@ -98,8 +100,14 @@ has nothing built yet.
   stack (persistence across restarts, rule trimming).
 - **To Do** — Bridge discovery and pairing from the WebUI; mDNS/SSDP for other
   device families (Step 5).
-- **To Do** — Rooms. HomeStr has no room concept; Hue rooms (bridge groups) are
-  not imported and the driver controls single lights only.
+- **Done** — Household rooms and dashboard grouping. Administrators can
+  maintain rooms and device assignments. Dashboard snapshots keep each
+  connected client in sync. Apply [upgrade 004](database/upgrades/004-rooms.sql)
+  before starting the upgraded hub against an existing MariaDB database.
+- **Done** — Room and floor light controls. Any household member can turn off
+  the lights in a room or on a named floor. The dashboard names lights that
+  fail, and activity identifies who sent each command.
+- **To Do** — Hue room import.
 - **Done** — Device driver layer and protocol integration (Step 5). The
   `DeviceDriver` seam and a Hue API v1 driver are built, unit-tested, and
   verified by hand controlling a physical bulb through a real Hue bridge.
@@ -124,6 +132,24 @@ has nothing built yet.
 - **Done** — Deleting saved rules.
 - **Done** — Edit saved routines while keeping their enabled state and scheduled run claim.
 - **Done** — Show action results for manual runs and recent command activity on device cards.
+- **Done** — Preview saved manual routines with ordered commands, parameters,
+  and device state from the dashboard before running.
+- **Done** — Show persistent run history for manual, scheduled, and device-state
+  routines, including action outcomes and interrupted runs. Existing databases
+  need [the additive run history upgrade](database/upgrades/001-automation-runs.sql)
+  before restarting the upgraded hub.
+- **Done** — One-shot light shutoff timers with a dashboard countdown,
+  creator or admin cancellation, and a saved outcome. Apply the
+  [light timer schema upgrade](database/upgrades/002-light-timers.sql) to
+  existing databases before restarting the upgraded hub.
+- **Done** — Sunrise and sunset routines with a signed offset, weekdays,
+  coordinates, and an IANA timezone. The dashboard shows the next local run,
+  and the hub uses the existing durable scheduled-minute claim.
+- **Done** — Scheduled and device-state routines can require one device
+  property to match. Run history explains skipped runs, and the rule editor
+  can repair a condition whose device was removed. Apply the
+  [conditional routines schema upgrade](database/upgrades/003-conditional-routines.sql)
+  to existing databases before restarting the upgraded hub.
 
 ### 8. Testing & Quality Assurance
 

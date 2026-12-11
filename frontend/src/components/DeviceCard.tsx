@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 
 import { DeviceActivity } from '@/components/DeviceActivity';
 import { SpeakerControls } from '@/components/SpeakerControls';
@@ -6,9 +7,12 @@ import { type Device, isLight, isSpeaker } from '@/types';
 
 interface DeviceCardProps {
   device: Device;
+  pinned?: boolean;
+  onTogglePin?: () => void;
   /** True while the live connection is down, so the shown state may be out of date. */
   stale?: boolean;
   pending?: boolean;
+  children?: ReactNode;
   /** Dispatches a command; the parent owns the optimistic/refresh behaviour. */
   onCommand: (deviceId: string, command: string, params?: Record<string, unknown>) => void;
   /** Admin only: omit to hide the Rename action. */
@@ -19,8 +23,11 @@ interface DeviceCardProps {
 
 export function DeviceCard({
   device,
+  pinned = false,
+  onTogglePin,
   stale = false,
   pending = false,
+  children,
   onCommand,
   onRename,
   onRemove,
@@ -56,6 +63,8 @@ export function DeviceCard({
   return (
     <article
       className="device-card"
+      id={`device-${device.id}`}
+      tabIndex={-1}
       aria-label={device.name}
       data-status={device.status}
       data-stale={stale ? 'true' : undefined}
@@ -74,6 +83,15 @@ export function DeviceCard({
       </dl>
 
       <div className="device-card__controls" aria-busy={pending || undefined}>
+        {onTogglePin && (
+          <button
+            type="button"
+            aria-label={`${pinned ? 'Unpin' : 'Pin'} device ${device.name}`}
+            onClick={onTogglePin}
+          >
+            {pinned ? 'Unpin' : 'Pin'}
+          </button>
+        )}
         {!bridge && (!isSpeaker(device) || device.driver !== 'esphome') && (
           <button
             type="button"
@@ -119,6 +137,7 @@ export function DeviceCard({
         )}
       </div>
 
+      {children}
       {(onRename !== undefined || onRemove !== undefined) && (
         <div className="device-card__admin">
           {renaming ? (

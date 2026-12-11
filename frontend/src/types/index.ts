@@ -67,14 +67,30 @@ export interface RuleAction {
   params: Record<string, unknown>;
 }
 
+export interface SolarSchedule {
+  event: 'sunrise' | 'sunset';
+  offsetMinutes: number;
+  weekdays: number[];
+  latitude: number;
+  longitude: number;
+}
+
+export interface RuleCondition {
+  deviceId: string;
+  attribute: string;
+  equals: string | number | boolean;
+}
+
 export interface AutomationRule {
   id: string;
   name: string;
   enabled: boolean;
   triggerType: TriggerType;
-  trigger: Record<string, unknown>;
+  trigger: Record<string, unknown> & { solar?: SolarSchedule };
+  condition?: RuleCondition | null;
   actions: RuleAction[];
   nextRunAt?: string | null;
+  recentRuns?: AutomationRun[] | null;
 }
 
 export interface RuleActionOutcome {
@@ -92,6 +108,18 @@ export interface RuleRun {
   truncated: boolean;
 }
 
+export interface AutomationRun {
+  id: string;
+  ruleId: string;
+  triggerType: TriggerType;
+  trigger: Record<string, unknown>;
+  startedAt: number;
+  status: 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'TRUNCATED' | 'INCOMPLETE' | 'SKIPPED';
+  skipReason?: string | null;
+  parentRunId: string | null;
+  actions: RuleActionOutcome[];
+}
+
 export interface DeviceActivity {
   id: string;
   occurredAt: number;
@@ -101,10 +129,39 @@ export interface DeviceActivity {
   succeeded: boolean;
 }
 
-export interface Dashboard {
+export interface LightTimer {
+  id: string;
+  deviceId: string;
+  creatorId: string;
+  deadline: number;
+  status: 'PENDING' | 'CLAIMED' | 'CANCELLED' | 'SUCCEEDED' | 'FAILED' | 'MISSED' | 'UNKNOWN';
+}
+
+export interface Room {
+  id: string;
+  name: string;
+  floor: string | null;
+  deviceIds: string[];
+}
+
+export interface RoomLayout {
+  rooms: Room[] | null;
+}
+
+export type LightGroup = { roomId: string } | { floor: string };
+
+export interface LightGroupOutcome {
+  deviceId: string;
+  name: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface Dashboard extends RoomLayout {
   householdId: string;
   devices: Device[];
   rules: AutomationRule[];
+  lightTimers: LightTimer[] | null;
 }
 
 export interface DeviceRegistration {

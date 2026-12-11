@@ -3,7 +3,8 @@
 
 Usage: python3 scripts/test-triggers.py docker-compose.auth-test.yml http://localhost:48080
 Sets the test admin password and creates devices/rules. Waits up to one minute
-for a real schedule tick, then checks durable claims across a backend restart.
+for a real schedule tick, then checks durable claims and run history across a
+backend restart.
 Run after test-auth.py in the same disposable stack, or against a fresh stack.
 """
 import json
@@ -83,6 +84,10 @@ def main():
     def enable(rule, enabled):
         return request('/rules/trigger-test-' + rule + '/enabled', {'enabled': enabled}, method='PUT')
 
+    def history(rule):
+        rules = request('/dashboard')['rules']
+        return next(entry['recentRuns'] for entry in rules if entry['id'] == 'trigger-test-' + rule)
+
     def state_rule(name, expected, target, command):
         return {'id': 'trigger-test-' + name, 'name': name, 'enabled': True, 'triggerType': 'DEVICE_STATE',
                 'trigger': {'deviceId': 'trigger-test-a', 'attribute': 'powerOn', 'equals': expected},
@@ -99,9 +104,16 @@ def main():
         request('/rules', {'id': 'trigger-test-invalid', 'name': 'Invalid', 'triggerType': trigger_type,
                            'trigger': trigger, 'actions': []}, expected=400)
 
-    request('/rules', state_rule('follow', True, 'b', 'turnOn'), expected=201)
+    follow = state_rule('follow', True, 'b', 'turnOn')
+    follow['actions'].append({'deviceId': 'trigger-test-b', 'command': 'unsupported', 'params': {}})
+    request('/rules', follow, expected=201)
     command('a', 'turnOn')
     assert state('b')['powerOn']
+    follow_run = history('follow')[0]
+    assert follow_run['status'] == 'FAILED' and follow_run['triggerType'] == 'DEVICE_STATE'
+    assert follow_run['parentRunId'] is None
+    assert [action['succeeded'] for action in follow_run['actions']] == [True, False]
+    assert follow_run['actions'][1]['error']
     assert 'RULE\ttrigger-test-follow' in sql("SELECT actor_type, actor_id FROM device_events WHERE actor_id = 'trigger-test-follow';")
     command('b', 'turnOff')
     command('a', 'turnOn')
@@ -114,6 +126,7 @@ def main():
     enable('follow', True)
     restart()
     assert not state('b')['powerOn'], 'Startup hydration fired a condition'
+    assert history('follow') == [follow_run], 'Run history changed on restart'
     command('a', 'turnOff')
     command('a', 'turnOn')
     assert state('b')['powerOn'], 'Restored state rule did not fire'
@@ -125,6 +138,7 @@ def main():
     command('a', 'turnOn')
     after = int(sql("SELECT COUNT(*) FROM device_events WHERE device_id='trigger-test-a';").splitlines()[-1])
     assert after - before == 3, 'Circular rule chain did not terminate as expected'
+    assert history('loop-off')[0]['parentRunId'] == history('loop-on')[0]['id']
     enable('loop-on', False)
     enable('loop-off', False)
 
@@ -135,14 +149,19 @@ def main():
     deadline = datetime.fromisoformat(schedule['nextRunAt'].replace('Z', '+00:00')).timestamp()
     print('Waiting for the next real minute boundary...', flush=True)
     while time.time() < deadline + 8:
-        if state('b')['powerOn']:
+        recent_runs = history('clock')
+        if recent_runs and recent_runs[0]['status'] == 'SUCCEEDED':
+            scheduled_run = recent_runs[0]
             break
         time.sleep(0.2)
     else:
         raise AssertionError('Scheduled routine did not run automatically')
     claim = int(sql("SELECT UNIX_TIMESTAMP(last_fired_at) FROM automation_rules WHERE id='trigger-test-clock';").splitlines()[-1])
     assert claim == int(deadline)
+    assert scheduled_run['triggerType'] == 'SCHEDULE'
+    assert state('b')['powerOn']
     restart()
+    assert history('clock') == [scheduled_run]
     command('b', 'turnOff')
     time.sleep(1.2)
     assert not state('b')['powerOn'], 'Schedule fired twice in the same minute after restart'
@@ -152,9 +171,21 @@ def main():
     assert not paused['enabled']
     saved = {rule['id']: rule for rule in request('/rules')['rules']}
     assert saved['trigger-test-clock']['nextRunAt'] is None
+
+    enable('follow', True)
+    command('a', 'turnOff')
+    previous_history = history('follow')
+    sql("CREATE TRIGGER reject_run_history BEFORE INSERT ON automation_runs FOR EACH ROW "
+        "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test history write failure';")
+    try:
+        command('a', 'turnOn')
+        assert state('b')['powerOn'], 'A history write failure blocked dispatch'
+        assert history('follow') == previous_history
+    finally:
+        sql('DROP TRIGGER reject_run_history;')
     request('/auth/logout', method='POST', expected=204)
     print('PASS: trigger validation, transition-only rules, no-op suppression, RULE audit, '
-          'restart recovery, loop guard, real scheduler tick, and durable schedule claim')
+          'restart recovery, loop guard, real scheduler tick, durable claim and run history')
 
 
 if __name__ == '__main__':
