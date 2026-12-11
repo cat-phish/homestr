@@ -24,8 +24,14 @@ enum class RuleWriteStatus { Saved, Duplicate, NotFound, StorageError, InvalidTr
 struct RuleWriteResult {
   RuleWriteStatus status;
   std::string error = {};
+  nlohmann::json rule = {};
 
   explicit operator bool() const noexcept { return status == RuleWriteStatus::Saved; }
+};
+
+struct RuleRunReport {
+  nlohmann::json actions = nlohmann::json::array();
+  bool truncated = false;
 };
 
 // `HomeStr` central controller: owns the Database and the DeviceManager and
@@ -51,6 +57,7 @@ class HomeStr {
 
   // Persist before publishing changes; distinguish conflicts from storage failures.
   RuleWriteResult addRule(AutomationRule rule);
+  RuleWriteResult updateRule(AutomationRule rule);
 
   RuleWriteResult setRuleEnabled(const std::string& ruleId, bool enabled);
 
@@ -58,7 +65,9 @@ class HomeStr {
 
   // Evaluates every rule against `event` and dispatches the actions of those
   // that match. Returns the ids of the rules that fired.
-  std::vector<std::string> handleEvent(const TriggerEvent& event);
+  std::vector<std::string> handleEvent(const TriggerEvent& event, RuleRunReport* report = nullptr);
+
+  std::optional<nlohmann::json> deviceActivity(const std::string& deviceId) const;
 
   // Renames through DeviceManager and pushes a `device_state` frame.
   RenameResult renameDevice(const std::string& deviceId, std::string_view name,
@@ -78,6 +87,7 @@ class HomeStr {
   nlohmann::json dashboard() const;
 
  private:
+  RuleWriteResult writeRule(AutomationRule rule, bool update);
   std::string validateTrigger(const AutomationRule& rule) const;
   nlohmann::json ruleJsonLocked(const AutomationRule& rule) const;
   void publish(const nlohmann::json& event);

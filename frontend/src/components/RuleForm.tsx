@@ -2,11 +2,13 @@ import { useRef, useState } from 'react';
 
 import { api, ApiError } from '@/api/client';
 import type { AutomationRule, Device, RuleAction, TriggerType } from '@/types';
+import { commandLabel } from '@/utils/commandLabel';
 import { createId } from '@/utils/id';
 import { triggerProperties } from '@/utils/triggers';
 
 interface RuleFormProps {
   devices: Device[];
+  rule?: AutomationRule | undefined;
   onSaved: (rule: AutomationRule) => void;
   onCancel: () => void;
 }
@@ -18,6 +20,7 @@ interface DraftAction {
   level: string;
   color: string;
   track: string;
+  original?: RuleAction;
 }
 
 function newAction(): DraftAction {
@@ -55,21 +58,78 @@ function commands(device: Device | undefined): { value: string; label: string }[
   return common;
 }
 
-export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
-  const [name, setName] = useState('');
-  const [triggerType, setTriggerType] = useState<TriggerType>('MANUAL');
-  const [time, setTime] = useState('22:00');
-  const [timezone, setTimezone] = useState(
-    () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+function draftValue(value: unknown, fallback: string): string {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+    ? String(value)
+    : fallback;
+}
+
+export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
+  const existingCron = typeof rule?.trigger.cron === 'string' ? rule.trigger.cron.trim() : '';
+  const simpleSchedule = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(\*|[0-6](?:,[0-6])*)$/.exec(
+    existingCron,
   );
-  const [days, setDays] = useState([0, 1, 2, 3, 4, 5, 6]);
-  const [sourceId, setSourceId] = useState('');
-  const [attribute, setAttribute] = useState('powerOn');
-  const [condition, setCondition] = useState('true');
+  const [name, setName] = useState(rule?.name ?? '');
+  const [triggerType, setTriggerType] = useState<TriggerType>(rule?.triggerType ?? 'MANUAL');
+  const [time, setTime] = useState(
+    simpleSchedule
+      ? `${simpleSchedule[2]!.padStart(2, '0')}:${simpleSchedule[1]!.padStart(2, '0')}`
+      : '22:00',
+  );
+  const [cron, setCron] = useState(existingCron);
+  const useCron = existingCron !== '' && simpleSchedule === null;
+  const [timezone, setTimezone] = useState(() => {
+    if (rule?.triggerType === 'SCHEDULE') {
+      return typeof rule.trigger.timezone === 'string' ? rule.trigger.timezone : 'UTC';
+    }
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  });
+  const [days, setDays] = useState(
+    simpleSchedule?.[3] && simpleSchedule[3] !== '*'
+      ? [...new Set(simpleSchedule[3].split(',').map(Number))]
+      : [0, 1, 2, 3, 4, 5, 6],
+  );
+  const [sourceId, setSourceId] = useState(draftValue(rule?.trigger.deviceId, ''));
+  const [attribute, setAttribute] = useState(
+    draftValue(rule?.trigger.attribute, rule?.triggerType === 'DEVICE_STATE' ? '' : 'powerOn'),
+  );
+  const [condition, setCondition] = useState(() => {
+    if (rule?.trigger.equals !== undefined) {
+      return draftValue(rule.trigger.equals, '');
+    }
+    switch (rule?.trigger.attribute) {
+      case 'status':
+        return 'ONLINE';
+      case 'playbackState':
+        return 'PLAYING';
+      case 'brightness':
+      case 'volume':
+        return '50';
+      case 'color':
+        return '#ffffff';
+      default:
+        return 'true';
+    }
+  });
+  const [anyValue, setAnyValue] = useState(
+    rule?.triggerType === 'DEVICE_STATE' && !Object.hasOwn(rule.trigger, 'equals'),
+  );
   const source = devices.find((device) => device.id === sourceId);
   const properties = triggerProperties(source);
   const property = properties.find((entry) => entry.value === attribute);
-  const [actions, setActions] = useState<DraftAction[]>(() => [newAction()]);
+  const [actions, setActions] = useState<DraftAction[]>(() =>
+    rule
+      ? rule.actions.map((action) => ({
+          ...newAction(),
+          deviceId: action.deviceId,
+          command: action.command,
+          level: draftValue(action.params.level, '50'),
+          color: draftValue(action.params.color, '#ffffff'),
+          track: draftValue(action.params.track, ''),
+          original: action,
+        }))
+      : [newAction()],
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const saving = useRef(false);
@@ -106,9 +166,9 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
       setError('Enter a routine name of 1 to 100 characters.');
       return;
     }
-    let trigger: Record<string, unknown> = {};
+    let trigger = rule?.triggerType === triggerType ? { ...rule.trigger } : {};
     if (triggerType === 'SCHEDULE') {
-      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      if (!useCron && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
         setError('Choose a valid time.');
         return;
       }
@@ -122,37 +182,53 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
         setError('Enter a valid timezone.');
         return;
       }
-      if (days.length === 0) {
+      if (!useCron && days.length === 0) {
         setError('Select at least one day.');
         return;
       }
       const [hour, minute] = time.split(':');
       trigger = {
-        cron: `${Number(minute)} ${Number(hour)} * * ${days.length === 7 ? '*' : [...days].sort().join(',')}`,
+        ...trigger,
+        cron: useCron
+          ? cron.trim()
+          : `${Number(minute)} ${Number(hour)} * * ${days.length === 7 ? '*' : [...days].sort().join(',')}`,
         timezone: timezone.trim(),
       };
     } else if (triggerType === 'DEVICE_STATE') {
-      if (source === undefined || property === undefined) {
+      if (source === undefined || (attribute !== '' && property === undefined)) {
         setError('Select a trigger device and property.');
         return;
       }
-      let equals: string | number | boolean = condition;
-      if (property.kind === 'boolean') {
-        equals = condition === 'true';
-      }
-      if (property.kind === 'number') {
-        const number = Number(condition);
-        if (condition.trim() === '' || !Number.isInteger(number) || number < 0 || number > 100) {
-          setError('The condition must be a whole number from 0 to 100.');
-          return;
+      trigger.deviceId = sourceId;
+      delete trigger.attribute;
+      delete trigger.equals;
+      if (property !== undefined) {
+        trigger.attribute = attribute;
+        if (!anyValue) {
+          let equals: string | number | boolean = condition;
+          if (property.kind === 'boolean') {
+            equals = condition === 'true';
+          }
+          if (property.kind === 'number') {
+            const number = Number(condition);
+            if (
+              condition.trim() === '' ||
+              !Number.isInteger(number) ||
+              number < 0 ||
+              number > 100
+            ) {
+              setError('The condition must be a whole number from 0 to 100.');
+              return;
+            }
+            equals = number;
+          }
+          if (property.kind === 'color' && !/^#[0-9a-f]{6}$/i.test(condition)) {
+            setError('Choose a valid condition color.');
+            return;
+          }
+          trigger.equals = equals;
         }
-        equals = number;
       }
-      if (property.kind === 'color' && !/^#[0-9a-f]{6}$/i.test(condition)) {
-        setError('Choose a valid condition color.');
-        return;
-      }
-      trigger = { deviceId: sourceId, attribute, equals };
     }
     const validated: RuleAction[] = [];
     for (const [index, action] of actions.entries()) {
@@ -161,11 +237,13 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
         setError(`Action ${index + 1}: select a device that is still registered.`);
         return;
       }
-      if (!commands(device).some((command) => command.value === action.command)) {
+      const sameAction =
+        action.original?.deviceId === device.id && action.original.command === action.command;
+      if (!sameAction && !commands(device).some((command) => command.value === action.command)) {
         setError(`Action ${index + 1}: select a supported command.`);
         return;
       }
-      const params: Record<string, unknown> = {};
+      const params = sameAction ? { ...action.original?.params } : {};
       if (action.command === 'setBrightness' || action.command === 'setVolume') {
         const level = Number(action.level);
         if (action.level.trim() === '' || !Number.isInteger(level) || level < 0 || level > 100) {
@@ -179,27 +257,30 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
           return;
         }
         params.color = action.color;
-      } else if (action.command === 'play' && action.track.trim() !== '') {
-        params.track = action.track.trim();
+      } else if (action.command === 'play') {
+        if (action.track.trim() !== '') {
+          params.track = action.track.trim();
+        } else {
+          delete params.track;
+        }
       }
       validated.push({ deviceId: device.id, command: action.command, params });
     }
-    if (validated.length === 0) {
+    if (validated.length === 0 && rule?.actions.length !== 0) {
       setError('Add at least one action.');
       return;
     }
     saving.current = true;
     setPending(true);
     try {
-      ruleId.current ??= createId();
-      const saved = await api.createRule({
-        id: ruleId.current,
-        name: trimmedName,
-        enabled: true,
-        triggerType,
-        trigger,
-        actions: validated,
-      });
+      const definition = { name: trimmedName, triggerType, trigger, actions: validated };
+      const saved = rule
+        ? await api.updateRule(rule.id, definition)
+        : await api.createRule({
+            id: (ruleId.current ??= createId()),
+            enabled: true,
+            ...definition,
+          });
       onSaved(saved);
     } catch (cause) {
       setError(
@@ -220,7 +301,7 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
       noValidate
       onSubmit={(event) => void save(event)}
     >
-      <h3 id="routine-editor-title">New routine</h3>
+      <h3 id="routine-editor-title">{rule ? 'Edit routine' : 'New routine'}</h3>
       <p>
         Choose when this routine runs and which actions it performs. Actions run in the order shown.
       </p>
@@ -248,16 +329,28 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
           </select>
           {triggerType === 'SCHEDULE' && (
             <div className="trigger-settings">
-              <div>
-                <label htmlFor="schedule-time">Time</label>
-                <input
-                  id="schedule-time"
-                  type="time"
-                  required
-                  value={time}
-                  onChange={(event) => setTime(event.target.value)}
-                />
-              </div>
+              {useCron ? (
+                <div>
+                  <label htmlFor="schedule-cron">Cron schedule</label>
+                  <input
+                    id="schedule-cron"
+                    required
+                    value={cron}
+                    onChange={(event) => setCron(event.target.value)}
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor="schedule-time">Time</label>
+                  <input
+                    id="schedule-time"
+                    type="time"
+                    required
+                    value={time}
+                    onChange={(event) => setTime(event.target.value)}
+                  />
+                </div>
+              )}
               <div>
                 <label htmlFor="schedule-timezone">Timezone</label>
                 <input
@@ -269,10 +362,18 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
                 />
                 <small>Uses this timezone. Missed runs are skipped.</small>
               </div>
-              <fieldset className="schedule-days">
-                <legend>Days</legend>
-                {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map(
-                  (day, index) => (
+              {!useCron && (
+                <fieldset className="schedule-days">
+                  <legend>Days</legend>
+                  {[
+                    'Sunday',
+                    'Monday',
+                    'Tuesday',
+                    'Wednesday',
+                    'Thursday',
+                    'Friday',
+                    'Saturday',
+                  ].map((day, index) => (
                     <label key={day}>
                       <input
                         type="checkbox"
@@ -287,9 +388,9 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
                       />
                       {day}
                     </label>
-                  ),
-                )}
-              </fieldset>
+                  ))}
+                </fieldset>
+              )}
             </div>
           )}
           {triggerType === 'DEVICE_STATE' && (
@@ -304,6 +405,7 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
                     setSourceId(event.target.value);
                     setAttribute('powerOn');
                     setCondition('true');
+                    setAnyValue(false);
                   }}
                 >
                   <option value="">Select a device</option>
@@ -330,10 +432,13 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
                           ? '#ffffff'
                           : selected?.kind === 'playback'
                             ? 'PLAYING'
-                            : 'true',
+                            : selected?.kind === 'status'
+                              ? 'ONLINE'
+                              : 'true',
                     );
                   }}
                 >
+                  <option value="">Any property</option>
                   {properties.map((entry) => (
                     <option key={entry.value} value={entry.value}>
                       {entry.label}
@@ -341,49 +446,85 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
                   ))}
                 </select>
               </div>
-              <div>
-                <label htmlFor="trigger-condition">Becomes</label>
-                {property?.kind === 'boolean' ? (
-                  <select
-                    id="trigger-condition"
-                    value={condition}
-                    onChange={(event) => setCondition(event.target.value)}
-                  >
-                    <option value="true">{attribute === 'connected' ? 'Connected' : 'On'}</option>
-                    <option value="false">
-                      {attribute === 'connected' ? 'Disconnected' : 'Off'}
-                    </option>
-                  </select>
-                ) : property?.kind === 'playback' ? (
-                  <select
-                    id="trigger-condition"
-                    value={condition}
-                    onChange={(event) => setCondition(event.target.value)}
-                  >
-                    <option value="PLAYING">Playing</option>
-                    <option value="PAUSED">Paused</option>
-                    <option value="STOPPED">Stopped</option>
-                  </select>
-                ) : (
-                  <input
-                    id="trigger-condition"
-                    type={property?.kind === 'color' ? 'color' : 'number'}
-                    min={0}
-                    max={100}
-                    step={1}
-                    required
-                    value={condition}
-                    onChange={(event) => setCondition(event.target.value)}
-                  />
-                )}
-              </div>
-              <p>Runs when this property changes into the selected value.</p>
+              {property !== undefined && (
+                <div>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={anyValue}
+                      onChange={(event) => setAnyValue(event.target.checked)}
+                    />
+                    Any change
+                  </label>
+                  {!anyValue && (
+                    <>
+                      <label htmlFor="trigger-condition">Becomes</label>
+                      {property?.kind === 'boolean' ? (
+                        <select
+                          id="trigger-condition"
+                          value={condition}
+                          onChange={(event) => setCondition(event.target.value)}
+                        >
+                          <option value="true">
+                            {attribute === 'connected' ? 'Connected' : 'On'}
+                          </option>
+                          <option value="false">
+                            {attribute === 'connected' ? 'Disconnected' : 'Off'}
+                          </option>
+                        </select>
+                      ) : property?.kind === 'playback' || property?.kind === 'status' ? (
+                        <select
+                          id="trigger-condition"
+                          value={condition}
+                          onChange={(event) => setCondition(event.target.value)}
+                        >
+                          {property.kind === 'playback' ? (
+                            <>
+                              <option value="PLAYING">Playing</option>
+                              <option value="PAUSED">Paused</option>
+                              <option value="STOPPED">Stopped</option>
+                            </>
+                          ) : (
+                            <>
+                              <option value="ONLINE">Online</option>
+                              <option value="OFFLINE">Offline</option>
+                              <option value="ERROR">Error</option>
+                            </>
+                          )}
+                        </select>
+                      ) : (
+                        <input
+                          id="trigger-condition"
+                          type={property?.kind === 'color' ? 'color' : 'number'}
+                          min={0}
+                          max={100}
+                          step={1}
+                          required
+                          value={condition}
+                          onChange={(event) => setCondition(event.target.value)}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
         <ol className="rule-form__actions">
           {actions.map((action, index) => {
             const device = devices.find((entry) => entry.id === action.deviceId);
+            const availableCommands = commands(device);
+            if (
+              action.original?.deviceId === action.deviceId &&
+              action.original.command === action.command &&
+              !availableCommands.some((command) => command.value === action.command)
+            ) {
+              availableCommands.push({
+                value: action.command,
+                label: commandLabel(action.command),
+              });
+            }
             return (
               <li key={action.key}>
                 <fieldset className="rule-action">
@@ -432,7 +573,7 @@ export function RuleForm({ devices, onSaved, onCancel }: RuleFormProps) {
                           updateAction(action.key, { command: event.target.value })
                         }
                       >
-                        {commands(device).map((command) => (
+                        {availableCommands.map((command) => (
                           <option key={command.value} value={command.value}>
                             {command.label}
                           </option>

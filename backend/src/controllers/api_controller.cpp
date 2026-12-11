@@ -1,5 +1,6 @@
 #include "homestr/controllers/api_controller.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <memory>
@@ -38,6 +39,68 @@ std::optional<nlohmann::json> parseBody(const crow::request& request) {
     return std::nullopt;
   }
   return parsed;
+}
+
+crow::response saveRuleRequest(HomeStr& hub, const crow::request& request,
+                               const std::optional<std::string>& ruleId = std::nullopt) {
+  const std::optional<nlohmann::json> body = parseBody(request);
+  if (!body) {
+    return errorResponse(400, "malformed JSON body");
+  }
+  if ((!ruleId && (!body->contains("id") || !body->at("id").is_string())) ||
+      (ruleId && (!body->contains("triggerType") || !body->contains("trigger") ||
+                  !body->contains("actions"))) ||
+      !body->contains("name") || !body->at("name").is_string() ||
+      (body->contains("enabled") && !body->at("enabled").is_boolean()) ||
+      (body->contains("triggerType") && !body->at("triggerType").is_string()) ||
+      (body->contains("trigger") && !body->at("trigger").is_object()) ||
+      (body->contains("actions") && !body->at("actions").is_array())) {
+    return errorResponse(400, "invalid rule fields");
+  }
+  const auto type = body->value("triggerType", std::string{"MANUAL"});
+  if (type != "MANUAL" && type != "SCHEDULE" && type != "DEVICE_STATE") {
+    return errorResponse(400, "unsupported trigger type");
+  }
+  for (const auto& action : body->value("actions", nlohmann::json::array())) {
+    if (!action.is_object() || !action.contains("deviceId") || !action.at("deviceId").is_string() ||
+        !action.contains("command") || !action.at("command").is_string() ||
+        (action.contains("params") && !action.at("params").is_object())) {
+      return errorResponse(400, "invalid rule action");
+    }
+  }
+  const std::string id = ruleId ? *ruleId : body->value("id", std::string{});
+  const std::string name = body->value("name", std::string{});
+  const auto nameLength = std::count_if(name.begin(), name.end(),
+                                        [](unsigned char byte) { return (byte & 0xc0) != 0x80; });
+  if (id.empty() || name.empty() || (ruleId && nameLength > 100)) {
+    return errorResponse(400, "a valid rule id and name are required");
+  }
+
+  AutomationRule rule{id, name, parseTriggerType(body->value("triggerType", std::string{"MANUAL"})),
+                      body->value("trigger", nlohmann::json::object())};
+  for (const nlohmann::json& entry : body->value("actions", nlohmann::json::array())) {
+    rule.addAction(RuleAction{entry.value("deviceId", std::string{}),
+                              entry.value("command", std::string{}),
+                              entry.value("params", nlohmann::json::object())});
+  }
+  if (!ruleId && !body->value("enabled", true)) {
+    rule.disable();
+  }
+
+  const auto result = ruleId ? hub.updateRule(std::move(rule)) : hub.addRule(std::move(rule));
+  if (result.status == RuleWriteStatus::NotFound) {
+    return errorResponse(404, "unknown rule " + id);
+  }
+  if (result.status == RuleWriteStatus::InvalidTrigger) {
+    return errorResponse(400, result.error);
+  }
+  if (result.status == RuleWriteStatus::Duplicate) {
+    return errorResponse(409, "rule " + id + " already exists");
+  }
+  if (!result) {
+    return errorResponse(503, "could not save rule");
+  }
+  return jsonResponse(ruleId ? 200 : 201, result.rule);
 }
 
 }  // namespace
@@ -249,6 +312,18 @@ void ApiController::registerRoutes(App& app) {
         return crow::response(204);  // 204 carries no body
       });
 
+  CROW_ROUTE(app, "/api/v1/devices/<string>/activity")
+  ([this](const std::string& deviceId) {
+    if (!hub_.devices().state(deviceId)) {
+      return errorResponse(404, "unknown device " + deviceId);
+    }
+    const auto activity = hub_.deviceActivity(deviceId);
+    if (!activity) {
+      return errorResponse(503, "could not read device activity");
+    }
+    return jsonResponse(200, {{"events", *activity}});
+  });
+
   // --- Device control -----------------------------------------------------
   CROW_ROUTE(app, "/api/v1/devices/<string>/commands")
       .methods(crow::HTTPMethod::POST)(
@@ -286,61 +361,14 @@ void ApiController::registerRoutes(App& app) {
   });
 
   CROW_ROUTE(app, "/api/v1/rules")
-      .methods(crow::HTTPMethod::POST)([this](const crow::request& request) {
-        const std::optional<nlohmann::json> body = parseBody(request);
-        if (!body) {
-          return errorResponse(400, "malformed JSON body");
-        }
-        if (!body->contains("id") || !body->at("id").is_string() || !body->contains("name") ||
-            !body->at("name").is_string() ||
-            (body->contains("enabled") && !body->at("enabled").is_boolean()) ||
-            (body->contains("triggerType") && !body->at("triggerType").is_string()) ||
-            (body->contains("trigger") && !body->at("trigger").is_object()) ||
-            (body->contains("actions") && !body->at("actions").is_array())) {
-          return errorResponse(400, "invalid rule fields");
-        }
-        const auto type = body->value("triggerType", std::string{"MANUAL"});
-        if (type != "MANUAL" && type != "SCHEDULE" && type != "DEVICE_STATE") {
-          return errorResponse(400, "unsupported trigger type");
-        }
-        for (const auto& action : body->value("actions", nlohmann::json::array())) {
-          if (!action.is_object() || !action.contains("deviceId") ||
-              !action.at("deviceId").is_string() || !action.contains("command") ||
-              !action.at("command").is_string() ||
-              (action.contains("params") && !action.at("params").is_object())) {
-            return errorResponse(400, "invalid rule action");
-          }
-        }
-        const std::string id = body->value("id", std::string{});
-        const std::string name = body->value("name", std::string{});
-        if (id.empty() || name.empty()) {
-          return errorResponse(400, "id and name are required");
-        }
+      .methods(crow::HTTPMethod::POST)(
+          [this](const crow::request& request) { return saveRuleRequest(hub_, request); });
 
-        AutomationRule rule{id, name,
-                            parseTriggerType(body->value("triggerType", std::string{"MANUAL"})),
-                            body->value("trigger", nlohmann::json::object())};
-        for (const nlohmann::json& entry : body->value("actions", nlohmann::json::array())) {
-          rule.addAction(RuleAction{entry.value("deviceId", std::string{}),
-                                    entry.value("command", std::string{}),
-                                    entry.value("params", nlohmann::json::object())});
-        }
-        if (!body->value("enabled", true)) {
-          rule.disable();
-        }
-
-        const auto result = hub_.addRule(rule);
-        if (result.status == RuleWriteStatus::InvalidTrigger) {
-          return errorResponse(400, result.error);
-        }
-        if (result.status == RuleWriteStatus::Duplicate) {
-          return errorResponse(409, "rule " + id + " already exists");
-        }
-        if (!result) {
-          return errorResponse(503, "could not save rule");
-        }
-        return jsonResponse(201, hub_.ruleJson(rule));
-      });
+  CROW_ROUTE(app, "/api/v1/rules/<string>")
+      .methods(crow::HTTPMethod::PUT)(
+          [this](const crow::request& request, const std::string& ruleId) {
+            return saveRuleRequest(hub_, request, ruleId);
+          });
 
   CROW_ROUTE(app, "/api/v1/rules/<string>")
       .methods(crow::HTTPMethod::DELETE)([this](const std::string& ruleId) {
@@ -378,11 +406,13 @@ void ApiController::registerRoutes(App& app) {
         TriggerEvent event;
         event.kind = "manual";
         event.data["ruleId"] = ruleId;
-        const std::vector<std::string> fired = hub_.handleEvent(event);
+        RuleRunReport report;
+        const auto fired = hub_.handleEvent(event, &report);
         if (fired.empty()) {
           return errorResponse(404, "rule " + ruleId + " is unknown or disabled");
         }
-        return jsonResponse(200, {{"fired", fired}});
+        return jsonResponse(
+            200, {{"fired", fired}, {"actions", report.actions}, {"truncated", report.truncated}});
       });
 
   // --- WebSocket ----------------------------------------------------------

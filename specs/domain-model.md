@@ -236,8 +236,16 @@ Admin-only, from the device card in the WebUI.
   JSON types; invalid/missing selections block saving.
 - Manual routines retain Run controls. All types can be enabled/disabled. Save,
   toggle, and automatic execution refresh rule metadata for connected dashboards.
-- Trigger confirmation does not assert that all actions succeeded. Refresh and
-  command errors retain the existing feedback. Editing/deletion remain future work.
+- Edit a saved routine using its current definition. Saving keeps its ID,
+  enabled state, and last scheduled run claim. The scheduler recalculates its
+  next run. A failed write keeps the previous routine and the open form.
+- A manual run shows each attempted command and its result beside Run, including
+  commands from follow-on rules. If the chain limit interrupts execution, the
+  view says that some actions were skipped.
+- Each device card can show its latest 20 audit entries. The list shows when a
+  command or rename was attempted, its result, and whether a user, a routine, or
+  the system initiated it. Names come from current user and rule records when
+  available. Command parameters stay in storage.
 
 ### Dashboard connection status
 
@@ -302,7 +310,7 @@ Admin-only, from the device card in the WebUI.
 - Startup loads persisted rules as well as devices. Repeated startup replaces
   the rule snapshot rather than appending duplicates. Enabled and disabled rules,
   empty action lists, trigger payloads, and action parameters survive restart.
-- Creation, deletion, and enable/disable changes are persisted before the in-memory
+- Creation, edits, deletion, and enable/disable changes are persisted before the in-memory
   snapshot changes. Duplicate creation returns 409, an unknown rule returns 404,
   and persistence failures return 503 without reporting a successful change.
 - Rule reads return a snapshot by value; mutations are synchronized so concurrent

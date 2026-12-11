@@ -108,6 +108,49 @@ TEST_F(HomeStrTest, handleEventSkipsADisabledRule) {
   EXPECT_TRUE(hub_->handleEvent(event).empty());
 }
 
+TEST_F(HomeStrTest, EditPersistsTheDefinitionAndKeepsTheDisabledState) {
+  ASSERT_TRUE(hub_->devices().registerDevice(makeLightRecord()));
+  ASSERT_TRUE(hub_->addRule(makeRule()));
+  ASSERT_TRUE(hub_->setRuleEnabled("rule-1", false));
+  AutomationRule edited{"rule-1", "Evening", TriggerType::Manual, nlohmann::json::object()};
+  edited.addAction({"light-1", "turnOn", nlohmann::json::object()});
+
+  ASSERT_TRUE(hub_->updateRule(edited));
+  ASSERT_TRUE(hub_->start(HOUSEHOLD));
+  auto rules = hub_->rules();
+  ASSERT_EQ(rules.size(), 1U);
+  EXPECT_EQ(rules[0].name(), "Evening");
+  EXPECT_EQ(rules[0].triggerType(), TriggerType::Manual);
+  EXPECT_FALSE(rules[0].enabled());
+  ASSERT_EQ(rules[0].actions().size(), 1U);
+  EXPECT_EQ(rules[0].actions()[0].command, "turnOn");
+}
+
+TEST_F(HomeStrTest, ManualRunReportsMixedResultsAndDeviceActivity) {
+  ASSERT_TRUE(hub_->devices().registerDevice(makeLightRecord()));
+  AutomationRule rule{"routine", "Bedtime", TriggerType::Manual, nlohmann::json::object()};
+  rule.addAction({"light-1", "turnOff", nlohmann::json::object()});
+  rule.addAction({"light-1", "invalid", nlohmann::json::object()});
+  ASSERT_TRUE(hub_->addRule(rule));
+
+  RuleRunReport report;
+  EXPECT_EQ(hub_->handleEvent({"manual", "", {{"ruleId", "routine"}}}, &report),
+            (std::vector<std::string>{"routine"}));
+  ASSERT_EQ(report.actions.size(), 2U);
+  EXPECT_EQ(report.actions[0].at("succeeded"), true);
+  EXPECT_EQ(report.actions[1].at("succeeded"), false);
+  EXPECT_FALSE(report.truncated);
+
+  const auto activity = hub_->deviceActivity("light-1");
+  ASSERT_TRUE(activity.has_value());
+  ASSERT_EQ(activity->size(), 2U);
+  EXPECT_EQ(activity->at(0).at("actorName"), "Bedtime");
+  EXPECT_EQ(activity->at(0).at("succeeded"), false);
+  EXPECT_EQ(activity->at(1).at("command"), "turnOff");
+  EXPECT_FALSE(activity->at(1).contains("payload"));
+  EXPECT_TRUE(database_->listDeviceActivity("another-house", "light-1")->empty());
+}
+
 TEST_F(HomeStrTest, dashboardReportsHouseholdDevicesAndRules) {
   ASSERT_TRUE(hub_->devices().registerDevice(makeLightRecord()));
   ASSERT_TRUE(hub_->addRule(makeRule()));

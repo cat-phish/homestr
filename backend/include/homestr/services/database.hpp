@@ -118,6 +118,9 @@ class Database {
 
   virtual bool deleteDevice(const std::string& deviceId) = 0;
 
+  virtual std::optional<nlohmann::json> listDeviceActivity(const std::string& householdId,
+                                                           const std::string& deviceId) = 0;
+
   // Appends to `device_events`. Failures here must not fail the command itself.
   virtual bool recordEvent(const std::string& deviceId, const std::string& actorType,
                            const std::string& actorId, const std::string& command,
@@ -146,6 +149,8 @@ class InMemoryDatabase : public Database {
   bool saveDevice(const DeviceRecord& record) override;
   bool saveDevices(const std::vector<DeviceRecord>& records) override;
   bool deleteDevice(const std::string& deviceId) override;
+  std::optional<nlohmann::json> listDeviceActivity(const std::string& householdId,
+                                                   const std::string& deviceId) override;
   bool recordEvent(const std::string& deviceId, const std::string& actorType,
                    const std::string& actorId, const std::string& command,
                    const nlohmann::json& payload, bool succeeded) override;

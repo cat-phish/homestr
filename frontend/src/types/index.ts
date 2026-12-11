@@ -77,6 +77,30 @@ export interface AutomationRule {
   nextRunAt?: string | null;
 }
 
+export interface RuleActionOutcome {
+  ruleId: string;
+  ruleName: string;
+  deviceId: string;
+  command: string;
+  succeeded: boolean;
+  error?: string;
+}
+
+export interface RuleRun {
+  fired: string[];
+  actions: RuleActionOutcome[];
+  truncated: boolean;
+}
+
+export interface DeviceActivity {
+  id: string;
+  occurredAt: number;
+  actorType: 'USER' | 'RULE' | 'SYSTEM';
+  actorName: string | null;
+  command: string;
+  succeeded: boolean;
+}
+
 export interface Dashboard {
   householdId: string;
   devices: Device[];

@@ -205,6 +205,30 @@ describe('manual routine creation', () => {
 });
 
 describe('automatic routine triggers', () => {
+  it('loads an existing weekday schedule and saves the changed time', async () => {
+    const rule: AutomationRule = {
+      id: 'night',
+      name: 'Bedtime',
+      enabled: false,
+      triggerType: 'SCHEDULE',
+      trigger: { cron: '15 21 * * 1,3,5', timezone: 'UTC' },
+      actions: [{ deviceId: 'light-1', command: 'turnOff', params: {} }],
+    };
+    const update = vi.spyOn(api, 'updateRule').mockResolvedValue(rule);
+    render(<RuleForm devices={devices} rule={rule} onSaved={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByLabelText('Time')).toHaveValue('21:15');
+    expect(screen.getByLabelText('Monday')).toBeChecked();
+    expect(screen.getByLabelText('Tuesday')).not.toBeChecked();
+    fireEvent.change(screen.getByLabelText('Time'), { target: { value: '22:30' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Save routine' }));
+    expect(update).toHaveBeenCalledWith('night', {
+      name: 'Bedtime',
+      triggerType: 'SCHEDULE',
+      trigger: { cron: '30 22 * * 1,3,5', timezone: 'UTC' },
+      actions: rule.actions,
+    });
+  });
+
   it('creates a timezone-aware weekday schedule', async () => {
     const { create } = setup();
     await userEvent.type(screen.getByLabelText('Routine name'), 'Weekday bedtime');

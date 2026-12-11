@@ -2,9 +2,11 @@ import type {
   AutomationRule,
   Dashboard,
   Device,
+  DeviceActivity,
   DeviceRegistration,
   DiscoveredDevice,
   LoginResponse,
+  RuleRun,
   User,
 } from '@/types';
 
@@ -103,6 +105,13 @@ export const api = {
   getDevice: (deviceId: string): Promise<Device> =>
     request<Device>(`/devices/${encodeURIComponent(deviceId)}`),
 
+  async getDeviceActivity(deviceId: string): Promise<DeviceActivity[]> {
+    const { events } = await request<{ events: DeviceActivity[] }>(
+      `/devices/${encodeURIComponent(deviceId)}/activity`,
+    );
+    return events;
+  },
+
   /** GET /devices/discover -- unregistered devices seen on the LAN. */
   async discover(): Promise<DiscoveredDevice[]> {
     const { discovered } = await request<{ discovered: DiscoveredDevice[] }>('/devices/discover');
@@ -156,6 +165,15 @@ export const api = {
   ): Promise<AutomationRule> =>
     request<AutomationRule>('/rules', { method: 'POST', body: JSON.stringify(rule) }),
 
+  updateRule: (
+    ruleId: string,
+    definition: Pick<AutomationRule, 'name' | 'triggerType' | 'trigger' | 'actions'>,
+  ): Promise<AutomationRule> =>
+    request<AutomationRule>(`/rules/${encodeURIComponent(ruleId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(definition),
+    }),
+
   setRuleEnabled: (ruleId: string, enabled: boolean): Promise<{ id: string; enabled: boolean }> =>
     request<{ id: string; enabled: boolean }>(`/rules/${encodeURIComponent(ruleId)}/enabled`, {
       method: 'PUT',
@@ -165,8 +183,8 @@ export const api = {
   deleteRule: (ruleId: string): Promise<void> =>
     request<void>(`/rules/${encodeURIComponent(ruleId)}`, { method: 'DELETE' }),
 
-  triggerRule: (ruleId: string): Promise<{ fired: string[] }> =>
-    request<{ fired: string[] }>(`/rules/${encodeURIComponent(ruleId)}/trigger`, {
+  triggerRule: (ruleId: string): Promise<RuleRun> =>
+    request<RuleRun>(`/rules/${encodeURIComponent(ruleId)}/trigger`, {
       method: 'POST',
     }),
 };

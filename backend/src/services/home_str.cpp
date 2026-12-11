@@ -168,33 +168,65 @@ std::string HomeStr::validateTrigger(const AutomationRule& rule) const {
 }
 
 RuleWriteResult HomeStr::addRule(AutomationRule rule) {
+  return writeRule(std::move(rule), false);
+}
+
+RuleWriteResult HomeStr::updateRule(AutomationRule rule) {
+  return writeRule(std::move(rule), true);
+}
+
+RuleWriteResult HomeStr::writeRule(AutomationRule rule, bool update) {
   const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
-  {
-    const std::lock_guard<std::mutex> lock(rulesMutex_);
-    if (std::any_of(rules_.begin(), rules_.end(),
-                    [&](const auto& existing) { return existing.id() == rule.id(); })) {
-      return {RuleWriteStatus::Duplicate};
-    }
+  std::unique_lock<std::mutex> lock(rulesMutex_);
+  const auto match = std::find_if(rules_.begin(), rules_.end(),
+                                  [&](const auto& existing) { return existing.id() == rule.id(); });
+  if (update && match == rules_.end()) {
+    return {RuleWriteStatus::NotFound};
+  }
+  if (!update && match != rules_.end()) {
+    return {RuleWriteStatus::Duplicate};
   }
   const auto error = validateTrigger(rule);
   if (!error.empty()) {
     return {RuleWriteStatus::InvalidTrigger, error};
   }
-  {
-    const std::lock_guard<std::mutex> lock(rulesMutex_);
-    if (!database_->saveRule(RuleRecord::fromRule(rule, householdId_))) {
-      return {RuleWriteStatus::StorageError};
-    }
-    if (rule.enabled() && rule.triggerType() == TriggerType::Schedule) {
-      const auto next = Schedule::next(rule.triggerPayload(), clock_());
-      if (next) {
-        nextRuns_[rule.id()] = *next;
+  if (update) {
+    for (const auto& action : rule.actions()) {
+      if (action.command.empty() || !deviceManager_.state(action.deviceId)) {
+        return {RuleWriteStatus::InvalidTrigger,
+                "each action needs a command and a registered device"};
       }
     }
+    if (!match->enabled()) {
+      rule.disable();
+    }
+    rule.setLastFiredAt(match->lastFiredAt());
+  }
+  if (!database_->saveRule(RuleRecord::fromRule(rule, householdId_))) {
+    return {RuleWriteStatus::StorageError};
+  }
+  nextRuns_.erase(rule.id());
+  if (rule.enabled() && rule.triggerType() == TriggerType::Schedule) {
+    const auto next =
+        Schedule::next(rule.triggerPayload(), std::max(clock_(), rule.lastFiredAt().value_or(0)));
+    if (next) {
+      nextRuns_[rule.id()] = *next;
+    }
+  }
+  auto saved = ruleJsonLocked(rule);
+  if (update) {
+    *match = std::move(rule);
+  } else {
     rules_.push_back(std::move(rule));
   }
+  lock.unlock();
   publishSnapshot();
-  return {RuleWriteStatus::Saved};
+  return {RuleWriteStatus::Saved, {}, std::move(saved)};
+}
+
+std::optional<nlohmann::json> HomeStr::deviceActivity(const std::string& deviceId) const {
+  const std::lock_guard<std::mutex> lock(rulesMutex_);
+  return database_->listDeviceActivity(householdId_, deviceId);
 }
 
 RuleWriteResult HomeStr::setRuleEnabled(const std::string& ruleId, bool enabled) {
@@ -254,7 +286,7 @@ CommandResult HomeStr::sendCommand(const std::string& deviceId, const std::strin
   return deviceManager_.sendCommand(deviceId, command, params, actorId);
 }
 
-std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event) {
+std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event, RuleRunReport* report) {
   const std::lock_guard<std::recursive_mutex> engine(engineMutex_);
   eventQueue_.push_back(event);
   if (dispatching_) {
@@ -293,6 +325,9 @@ std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event) {
       }
       if (visited.size() >= 64) {
         std::cerr << "[rule] chain rule limit reached\n";
+        if (report) {
+          report->truncated = true;
+        }
         return fired;
       }
       visited.insert(rule.id());
@@ -300,10 +335,24 @@ std::vector<std::string> HomeStr::handleEvent(const TriggerEvent& event) {
       for (const auto& action : rule.execute()) {
         if (++actions > 256) {
           std::cerr << "[rule] chain action limit reached\n";
+          if (report) {
+            report->truncated = true;
+          }
           return fired;
         }
         const auto result = deviceManager_.sendCommand(action.deviceId, action.command,
                                                        action.params, rule.id(), "RULE");
+        if (report) {
+          nlohmann::json outcome{{"ruleId", rule.id()},
+                                 {"ruleName", rule.name()},
+                                 {"deviceId", action.deviceId},
+                                 {"command", action.command},
+                                 {"succeeded", result.ok}};
+          if (!result.ok) {
+            outcome["error"] = result.error;
+          }
+          report->actions.push_back(std::move(outcome));
+        }
         if (!result.ok) {
           std::cerr << "[rule " << rule.id() << "] " << action.command << " on " << action.deviceId
                     << " failed: " << result.error << '\n';
