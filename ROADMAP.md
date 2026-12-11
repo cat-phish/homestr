@@ -141,6 +141,9 @@ has nothing built yet.
 - **Done** — Deleting saved rules.
 - **Done** — Edit saved routines while keeping their enabled state and scheduled run claim.
 - **Done** — Show action results for manual runs and recent command activity on device cards.
+  Activity keeps the latest 100 entries per device in a scroll area that shows 10.
+- **Done** — A held Enter no longer re-fires buttons or resubmits forms: the WebUI
+  ignores keyboard auto-repeat on every activatable control.
 - **Done** — Preview saved manual routines with ordered commands, parameters,
   and device state from the dashboard before running.
 - **Done** — Show persistent run history for manual, scheduled, and device-state

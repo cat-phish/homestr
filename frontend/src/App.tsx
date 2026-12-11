@@ -6,6 +6,7 @@ import { LoginForm } from '@/components/LoginForm';
 import { ProfilePage } from '@/components/ProfilePage';
 import { RegisterForm } from '@/components/RegisterForm';
 import type { User } from '@/types';
+import { suppressKeyRepeatActivation } from '@/utils/keyRepeat';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -15,6 +16,9 @@ export function App() {
   const [signingOut, setSigningOut] = useState(false);
   const [registering, setRegistering] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+
+  // A held Enter must not re-click whatever button has focus.
+  useEffect(() => suppressKeyRepeatActivation(), []);
 
   useEffect(() => {
     let cancelled = false;

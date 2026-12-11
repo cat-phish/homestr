@@ -201,6 +201,32 @@ button:disabled {
   margin-top: 0.75rem;
 }
 
+/* Each entry is two lines. Ten are visible; scroll for the older ones. */
+.device-activity__scroll {
+  --activity-row-height: 3.25rem;
+  max-height: calc(10 * var(--activity-row-height));
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 0.35rem;
+}
+
+.device-activity__scroll ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-activity__scroll li {
+  box-sizing: border-box;
+  min-height: var(--activity-row-height);
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.device-activity__scroll li:last-child {
+  border-bottom: 0;
+}
+
 .routine-summary {
   display: grid;
   min-width: 0;

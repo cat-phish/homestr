@@ -673,7 +673,9 @@ paths:
     get:
       tags: [Devices]
       summary: Read recent device activity
-      description: Returns the latest 20 audit entries for a device in the loaded household, newest first.
+      description: |
+        Returns the latest 100 audit entries for a device in the loaded household,
+        newest first. The WebUI shows the 10 newest and scrolls for the rest.
       operationId: getDeviceActivity
       responses:
         '200':

@@ -23,6 +23,8 @@ namespace homestr {
 namespace {
 
 constexpr std::size_t RECENT_RUN_LIMIT = 10;
+// Newest audit entries returned per device; the WebUI scrolls through them.
+constexpr std::size_t DEVICE_ACTIVITY_LIMIT = 100;
 
 // MariaDB's `uq_users_email` index compares ignoring case; the in-memory fake matches it.
 bool emailsEqual(const std::string& left, const std::string& right) {
@@ -533,7 +535,8 @@ std::optional<nlohmann::json> InMemoryDatabase::listDeviceActivity(const std::st
   if (!device || device->householdId != householdId) {
     return activity;
   }
-  for (auto it = events_.rbegin(); it != events_.rend() && activity.size() < 20; ++it) {
+  for (auto it = events_.rbegin(); it != events_.rend() && activity.size() < DEVICE_ACTIVITY_LIMIT;
+       ++it) {
     const auto& event = *it;
     if (event.at("deviceId") != deviceId) {
       continue;
@@ -1310,9 +1313,10 @@ class MariaDbDatabase : public Database {
           "= e.actor_id "
           "AND r.household_id = d.household_id "
           "WHERE d.household_id = ? AND e.device_id = ? "
-          "ORDER BY e.created_at DESC, e.id DESC LIMIT 20"));
+          "ORDER BY e.created_at DESC, e.id DESC LIMIT ?"));
       statement->setString(1, householdId);
       statement->setString(2, deviceId);
+      statement->setInt(3, static_cast<int32_t>(DEVICE_ACTIVITY_LIMIT));
       std::unique_ptr<sql::ResultSet> rows(statement->executeQuery());
       auto activity = nlohmann::json::array();
       while (rows->next()) {
