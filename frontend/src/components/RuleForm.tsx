@@ -7,11 +7,20 @@ import type {
   RuleAction,
   RuleCondition,
   SolarSchedule,
+  TimerSchedule,
   TriggerType,
 } from '@/types';
+import { MAX_ACTION_DELAY_SECONDS } from '@/utils/actionDelay';
 import { commandLabel } from '@/utils/commandLabel';
 import { createId } from '@/utils/id';
-import { triggerProperties, type TriggerProperty } from '@/utils/triggers';
+import {
+  MAX_TIMER_MINUTES,
+  TIMER_UNITS,
+  timerParts,
+  triggerProperties,
+  type TimerUnit,
+  type TriggerProperty,
+} from '@/utils/triggers';
 
 interface RuleFormProps {
   devices: Device[];
@@ -27,6 +36,7 @@ interface DraftAction {
   level: string;
   color: string;
   track: string;
+  delay: string;
   original?: RuleAction;
 }
 
@@ -38,6 +48,7 @@ function newAction(): DraftAction {
     level: '50',
     color: '#ffffff',
     track: '',
+    delay: '0',
   };
 }
 
@@ -260,6 +271,12 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
   const [name, setName] = useState(rule?.name ?? '');
   const [triggerType, setTriggerType] = useState<TriggerType>(rule?.triggerType ?? 'MANUAL');
   const solar = rule?.triggerType === 'SCHEDULE' ? rule.trigger.solar : undefined;
+  const timer = rule?.triggerType === 'SCHEDULE' ? rule.trigger.timer : undefined;
+  const timerStart = timerParts(timer?.minutes ?? 30);
+  const [useTimer, setUseTimer] = useState(timer !== undefined);
+  const [timerMode, setTimerMode] = useState<TimerSchedule['mode']>(timer?.mode ?? 'once');
+  const [timerAmount, setTimerAmount] = useState(String(timerStart.amount));
+  const [timerUnit, setTimerUnit] = useState<TimerUnit>(timerStart.unit);
   const [useSolar, setUseSolar] = useState(solar !== undefined);
   const [solarEvent, setSolarEvent] = useState<SolarSchedule['event']>(solar?.event ?? 'sunset');
   const [offsetMinutes, setOffsetMinutes] = useState(draftValue(solar?.offsetMinutes, '0'));
@@ -298,6 +315,7 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
           level: draftValue(action.params.level, '50'),
           color: draftValue(action.params.color, '#ffffff'),
           track: draftValue(action.params.track, ''),
+          delay: draftValue(action.delaySeconds, '0'),
           original: action,
         }))
       : [newAction()],
@@ -340,7 +358,26 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
     }
     const trigger: AutomationRule['trigger'] =
       rule?.triggerType === triggerType ? { ...rule.trigger } : {};
-    if (triggerType === 'SCHEDULE') {
+    if (triggerType === 'SCHEDULE' && useTimer) {
+      const unit = TIMER_UNITS.find((entry) => entry.value === timerUnit);
+      const amount = Number(timerAmount);
+      const minutes = amount * (unit?.minutes ?? 1);
+      if (
+        timerAmount.trim() === '' ||
+        !Number.isInteger(amount) ||
+        amount < 1 ||
+        minutes > MAX_TIMER_MINUTES
+      ) {
+        setError('Enter a whole number for the timer, from 1 minute up to 30 days.');
+        return;
+      }
+      // A timer has no clock or timezone; the hub sets when it starts.
+      delete trigger.cron;
+      delete trigger.solar;
+      delete trigger.timezone;
+      trigger.timer = { mode: timerMode, minutes };
+    } else if (triggerType === 'SCHEDULE') {
+      delete trigger.timer;
       if (!useSolar && !useCron && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
         setError('Choose a valid time.');
         return;
@@ -467,7 +504,24 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
           delete params.track;
         }
       }
-      validated.push({ deviceId: device.id, command: action.command, params });
+      const delay = Number(action.delay);
+      if (
+        action.delay.trim() === '' ||
+        !Number.isInteger(delay) ||
+        delay < 0 ||
+        delay > MAX_ACTION_DELAY_SECONDS
+      ) {
+        setError(
+          `Action ${index + 1}: enter a wait of 0 to ${MAX_ACTION_DELAY_SECONDS} whole seconds.`,
+        );
+        return;
+      }
+      validated.push({
+        deviceId: device.id,
+        command: action.command,
+        params,
+        ...(delay > 0 && { delaySeconds: delay }),
+      });
     }
     if (validated.length === 0 && rule?.actions.length !== 0) {
       setError('Add at least one action.');
@@ -542,14 +596,69 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
                 <label htmlFor="schedule-type">Schedule type</label>
                 <select
                   id="schedule-type"
-                  value={useSolar ? 'solar' : 'clock'}
-                  onChange={(event) => setUseSolar(event.target.value === 'solar')}
+                  value={useTimer ? 'timer' : useSolar ? 'solar' : 'clock'}
+                  onChange={(event) => {
+                    setUseTimer(event.target.value === 'timer');
+                    setUseSolar(event.target.value === 'solar');
+                  }}
                 >
                   <option value="clock">Fixed time</option>
                   <option value="solar">Sunrise or sunset</option>
+                  <option value="timer">Timer</option>
                 </select>
               </div>
-              {useSolar ? (
+              {useTimer && (
+                <>
+                  <div>
+                    <label htmlFor="timer-mode">Timer type</label>
+                    <select
+                      id="timer-mode"
+                      value={timerMode}
+                      onChange={(event) =>
+                        setTimerMode(event.target.value as TimerSchedule['mode'])
+                      }
+                    >
+                      <option value="once">Run once, after a delay</option>
+                      <option value="interval">Repeat every</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="timer-amount">
+                      {timerMode === 'once' ? 'Run after' : 'Repeat every'}
+                    </label>
+                    <div className="timer-length">
+                      <input
+                        id="timer-amount"
+                        type="number"
+                        min={1}
+                        step={1}
+                        required
+                        value={timerAmount}
+                        onChange={(event) => setTimerAmount(event.target.value)}
+                        aria-describedby="timer-help"
+                      />
+                      <select
+                        aria-label="Timer unit"
+                        value={timerUnit}
+                        onChange={(event) => setTimerUnit(event.target.value as TimerUnit)}
+                      >
+                        {TIMER_UNITS.map((unit) => (
+                          <option key={unit.value} value={unit.value}>
+                            {unit.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <small id="timer-help">
+                      {timerMode === 'once'
+                        ? 'Counts from when the routine is saved or enabled, then stops. Use Restart timer to run it again.'
+                        : 'The first run is one period after the routine is saved or enabled.'}{' '}
+                      Up to 30 days. Runs missed while the hub is off are skipped.
+                    </small>
+                  </div>
+                </>
+              )}
+              {useTimer ? null : useSolar ? (
                 <>
                   <div>
                     <label htmlFor="solar-event">Solar event</label>
@@ -633,18 +742,20 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
                   />
                 </div>
               )}
-              <div>
-                <label htmlFor="schedule-timezone">Timezone</label>
-                <input
-                  id="schedule-timezone"
-                  required
-                  value={timezone}
-                  onChange={(event) => setTimezone(event.target.value)}
-                  placeholder="America/Los_Angeles"
-                />
-                <small>Uses this timezone. Missed runs are skipped.</small>
-              </div>
-              {!useCron && (
+              {!useTimer && (
+                <div>
+                  <label htmlFor="schedule-timezone">Timezone</label>
+                  <input
+                    id="schedule-timezone"
+                    required
+                    value={timezone}
+                    onChange={(event) => setTimezone(event.target.value)}
+                    placeholder="America/Los_Angeles"
+                  />
+                  <small>Uses this timezone. Missed runs are skipped.</small>
+                </div>
+              )}
+              {!useCron && !useTimer && (
                 <fieldset className="schedule-days">
                   <legend>{useSolar ? 'Days of the solar event' : 'Days'}</legend>
                   {[
@@ -818,6 +929,27 @@ export function RuleForm({ devices, rule, onSaved, onCancel }: RuleFormProps) {
                         />
                       </div>
                     )}
+                    <div>
+                      <label htmlFor={`delay-${action.key}`}>Wait before running (seconds)</label>
+                      <input
+                        id={`delay-${action.key}`}
+                        type="number"
+                        min={0}
+                        max={MAX_ACTION_DELAY_SECONDS}
+                        step={1}
+                        required
+                        value={action.delay}
+                        onChange={(event) =>
+                          updateAction(action.key, { delay: event.target.value })
+                        }
+                        aria-describedby={`delay-help-${action.key}`}
+                      />
+                      <small id={`delay-help-${action.key}`}>
+                        {index === 0
+                          ? 'Counted from when the routine starts. 0 runs it right away.'
+                          : 'Counted from when the previous action runs. 0 runs it right after.'}
+                      </small>
+                    </div>
                   </div>
                   <div className="rule-action__buttons">
                     <button

@@ -147,6 +147,12 @@ crow::response saveRuleRequest(HomeStr& hub, const crow::request& request,
         (action.contains("params") && !action.at("params").is_object())) {
       return errorResponse(400, "invalid rule action");
     }
+    if (action.contains("delaySeconds") &&
+        (!action.at("delaySeconds").is_number_integer() || action.at("delaySeconds") < 0 ||
+         action.at("delaySeconds") > MAX_ACTION_DELAY_SECONDS)) {
+      return errorResponse(400, "an action delay must be a whole number of seconds from 0 to " +
+                                    std::to_string(MAX_ACTION_DELAY_SECONDS));
+    }
   }
   const std::string id = ruleId ? *ruleId : body->value("id", std::string{});
   const std::string name = body->value("name", std::string{});
@@ -160,9 +166,9 @@ crow::response saveRuleRequest(HomeStr& hub, const crow::request& request,
                       body->value("trigger", nlohmann::json::object()),
                       body->value("condition", nlohmann::json(nullptr))};
   for (const nlohmann::json& entry : body->value("actions", nlohmann::json::array())) {
-    rule.addAction(RuleAction{entry.value("deviceId", std::string{}),
-                              entry.value("command", std::string{}),
-                              entry.value("params", nlohmann::json::object())});
+    rule.addAction(RuleAction{
+        entry.value("deviceId", std::string{}), entry.value("command", std::string{}),
+        entry.value("params", nlohmann::json::object()), entry.value("delaySeconds", 0)});
   }
   if (!ruleId && !body->value("enabled", true)) {
     rule.disable();
@@ -703,8 +709,10 @@ void ApiController::registerRoutes(App& app) {
         if (fired.empty()) {
           return errorResponse(404, "rule " + ruleId + " is unknown or disabled");
         }
-        return jsonResponse(
-            200, {{"fired", fired}, {"actions", report.actions}, {"truncated", report.truncated}});
+        return jsonResponse(200, {{"fired", fired},
+                                  {"actions", report.actions},
+                                  {"truncated", report.truncated},
+                                  {"pendingActions", report.pendingActions}});
       });
 
   // --- WebSocket ----------------------------------------------------------

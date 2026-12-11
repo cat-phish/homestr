@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -16,12 +17,17 @@ std::string_view toString(TriggerType type);
 
 TriggerType parseTriggerType(std::string_view text);
 
+// Longest wait a RuleAction may request, in seconds.
+constexpr int MAX_ACTION_DELAY_SECONDS = 3600;
+
 // One step of AutomationRule::execute(), mapped to a row of
-// `automation_actions`.
+// `automation_actions`. `delaySeconds` is the wait before the step runs, counted
+// from the previous step (from the start of the run for the first).
 struct RuleAction {
   std::string deviceId;
   std::string command;
   nlohmann::json params = nlohmann::json::object();
+  int delaySeconds = 0;
 };
 
 // An event offered to evaluate().
@@ -48,6 +54,8 @@ class AutomationRule {
   TriggerType triggerType() const noexcept { return triggerType_; }
 
   const nlohmann::json& triggerPayload() const noexcept { return triggerPayload_; }
+
+  void setTriggerPayload(nlohmann::json payload) { triggerPayload_ = std::move(payload); }
 
   const nlohmann::json& condition() const noexcept { return condition_; }
 
