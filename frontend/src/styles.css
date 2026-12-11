@@ -21,7 +21,7 @@ body {
   border-bottom: 1px solid currentColor;
 }
 
-.app-bar button {
+.app-bar nav {
   margin-left: auto;
 }
 
@@ -30,6 +30,31 @@ body {
   gap: 0.5rem;
   max-width: 20rem;
   margin: 4rem auto;
+}
+
+.profile {
+  display: grid;
+  gap: 1.5rem;
+  max-width: 28rem;
+  margin: 1rem auto;
+  padding: 0 1rem;
+}
+
+.profile__section {
+  display: grid;
+  gap: 0.5rem;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 0.5rem;
+}
+
+.profile__section h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.profile__danger {
+  border-color: #c0392b;
 }
 
 .dashboard {

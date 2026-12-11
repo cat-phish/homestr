@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { api, ApiError, clearToken, getToken } from '@/api/client';
+import { api, ApiError, clearToken, getToken, setToken } from '@/api/client';
 import type { Light } from '@/types';
 
 const jsonResponse = (body: unknown, status = 200): Response =>
@@ -25,6 +25,125 @@ const light: Light = {
   brightness: 42,
   color: '#FFAA00',
 };
+
+describe('api.updateProfile and api.deleteAccount', () => {
+  beforeEach(() => {
+    clearToken();
+    setToken('old-token');
+  });
+
+  it('patches the profile and keeps the token when the password is untouched', async () => {
+    const fetchMock = stubFetch(
+      jsonResponse({ user: { id: 'u2', name: 'Grace H', email: 'g@example.com', role: 'user' } }),
+    );
+
+    const user = await api.updateProfile({ name: 'Grace H' });
+
+    expect(user.name).toBe('Grace H');
+    expect(getToken()).toBe('old-token');
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('/api/v1/auth/me');
+    expect(init?.method).toBe('PATCH');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer old-token');
+    expect(JSON.parse(init?.body as string)).toEqual({ name: 'Grace H' });
+  });
+
+  it('swaps in the fresh token issued by a password change', async () => {
+    stubFetch(
+      jsonResponse({
+        user: { id: 'u2', name: 'Grace', email: 'g@example.com', role: 'user' },
+        token: 'new-token',
+      }),
+    );
+
+    await api.updateProfile({ newPassword: 'replacement-1', currentPassword: 'member-password' });
+
+    expect(getToken()).toBe('new-token');
+  });
+
+  it('ends the session when a password change returns no token', async () => {
+    stubFetch(jsonResponse({ user: { id: 'u2', name: 'Grace', email: 'g@x.io', role: 'user' } }));
+    const onUnauthorized = vi.fn();
+    window.addEventListener('homestr:unauthorized', onUnauthorized);
+
+    await api.updateProfile({ newPassword: 'replacement-1', currentPassword: 'member-password' });
+
+    window.removeEventListener('homestr:unauthorized', onUnauthorized);
+    expect(getToken()).toBeNull();
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the session on a wrong current password (403)', async () => {
+    stubFetch(jsonResponse({ error: 'the current password is incorrect' }, 403));
+
+    await expect(
+      api.updateProfile({ newPassword: 'replacement-1', currentPassword: 'wrong' }),
+    ).rejects.toThrowError(new ApiError(403, 'the current password is incorrect'));
+    expect(getToken()).toBe('old-token');
+  });
+
+  it('deletes the account with the password in the body and ends the session', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.deleteAccount('member-password');
+
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('/api/v1/auth/me');
+    expect(init?.method).toBe('DELETE');
+    expect(JSON.parse(init?.body as string)).toEqual({ password: 'member-password' });
+    expect(getToken()).toBeNull();
+  });
+
+  it('keeps the session when deletion is refused', async () => {
+    stubFetch(jsonResponse({ error: 'the password is incorrect' }, 403));
+
+    await expect(api.deleteAccount('wrong')).rejects.toThrowError(
+      new ApiError(403, 'the password is incorrect'),
+    );
+    expect(getToken()).toBe('old-token');
+  });
+});
+
+describe('api.register', () => {
+  beforeEach(clearToken);
+
+  it('posts the account details without a stale token and stores the new one', async () => {
+    setToken('stale-token');
+    const fetchMock = stubFetch(
+      jsonResponse(
+        {
+          token: 'tok-new',
+          user: { id: 'u2', name: 'Grace', email: 'grace@example.com', role: 'user' },
+        },
+        201,
+      ),
+    );
+
+    const result = await api.register('Grace', 'grace@example.com', 'member-password');
+
+    expect(result.user.role).toBe('user');
+    expect(getToken()).toBe('tok-new');
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('/api/v1/auth/register');
+    expect(init?.method).toBe('POST');
+    expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+    expect(JSON.parse(init?.body as string)).toEqual({
+      name: 'Grace',
+      email: 'grace@example.com',
+      password: 'member-password',
+    });
+  });
+
+  it('raises ApiError with the backend message when the email is taken', async () => {
+    stubFetch(jsonResponse({ error: 'an account with this email already exists' }, 409));
+
+    await expect(
+      api.register('Grace', 'grace@example.com', 'member-password'),
+    ).rejects.toThrowError(new ApiError(409, 'an account with this email already exists'));
+    expect(getToken()).toBeNull();
+  });
+});
 
 describe('api.login', () => {
   beforeEach(clearToken);
